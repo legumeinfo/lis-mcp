@@ -18,7 +18,7 @@ files are indexed, and the paper each collection comes from.
 [LIS-autocontent](https://github.com/legumeinfo/LIS-autocontent) builds it from the
 Data Store's metadata. Each reply gives the date of the catalog it used.
 
-**A summary of the catalog.** `lis_survey`, asked with no arguments, returns a summary
+**A summary of the catalog.** `lis_find`, asked with no arguments, returns a summary
 of the whole catalog: every species, with its common name, its abbreviation and how many
 collections of each type it has. The assistant can then see what is missing, such as a
 species with no synteny data, without making calls that come back empty. A server you
@@ -46,12 +46,10 @@ nothing to find in the sources it names.
 
 | Tool | What it does |
 | --- | --- |
-| `lis_survey` | Lists what the whole Data Store holds: genera, species, and how many collections of each type. |
-| `lis_find` | Finds collections, such as genomes, annotations, diversity, GWAS and synteny data, by species, type or ID. |
-| `lis_files` | Lists a collection's files, and says which of them can be read in part over the web. |
+| `lis_find` | Shows what the Data Store holds, from the whole catalog down to one species' collections: with no arguments, every species and how many collections of each type it has; with a species or genus, its data types and synteny partners; with a type, its collections; with several types, the species that have them all; and collection search by ID. |
+| `lis_files` | Lists a collection's record and files, says which files can be read in part over the web, and lists every paper to cite along the collection's lineage. |
 | `lis_gene` | Gives a gene's position and description, with the calls that fetch its protein, CDS and neighbouring genes. Given a list of genes, it returns one row per gene. |
 | `lis_synteny` | Finds syntenic blocks and whole-genome alignments between two assemblies. |
-| `lis_lineage` | Traces what a collection was derived from, and lists every paper to cite for it. |
 
 ## LIS InterMine
 
@@ -65,13 +63,9 @@ the mine, or mines, that hold it.
 | `mine_search` | Runs a mine's keyword search, as its search box does, with counts by category and organism. |
 | `mine_gene_search` | Finds genes or gene families whose description contains a phrase, such as a function. |
 | `mine_gene_symbol` | Turns a gene symbol, locus name or synonym into gene IDs. |
-| `mine_gene_proteins` | Lists a gene's proteins, with length and molecular weight. |
-| `mine_gene_families` | Lists the gene families a gene belongs to. |
-| `mine_gene_ontology` | Lists a gene's GO terms and other ontology terms. |
-| `mine_gene_expression` | Lists a gene's expression across samples, highest first. |
+| `mine_gene` | Lists one kind of a gene's records, chosen with `about`: its gene families, its GO and other ontology terms, its proteins (with length and molecular weight), or its expression across samples, highest first. |
 | `mine_gene_family_members` | Finds a gene's homologs in other species through its gene family, optionally in one species only. Membership of the same family shows homology. It does not show orthology. |
-| `mine_trait_qtls` | Lists the QTLs for a trait, with linkage group, LOD, R² and source study. |
-| `mine_trait_gwas` | Lists GWAS associations for a trait, most significant first. |
+| `mine_trait` | Lists a trait's QTLs (with linkage group, LOD, R² and source study) and its GWAS associations (most significant first); `kind` picks one. |
 | `mine_marker_position` | Gives a marker's position on each assembly that carries it. |
 
 ## Gene lists
@@ -105,8 +99,7 @@ and on any server serving the public toolset, they only read.
 | --- | --- |
 | `samtools` | Runs a samtools subcommand on SAM, BAM, CRAM or FASTA files. |
 | `bcftools` | Runs a bcftools subcommand on VCF or BCF files. |
-| `fasta_fetch` | Fetches a subsequence from an indexed FASTA file. |
-| `tabix_query` | Fetches the rows in a region from a bgzipped, tabix-indexed file. With no region given, it lists the file's sequence names. |
+| `read_region` | Reads what an indexed file holds at a locus: sequence from a FASTA, or the rows of a bgzipped, tabix-indexed file such as GFF, BED or VCF. With no region given, it lists the file's sequences or contigs. |
 | `tabix_index` | Compresses and indexes a local file so that it can be queried by region. Full toolset only, with writes on. |
 
 ## Literature and NCBI

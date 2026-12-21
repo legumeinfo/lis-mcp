@@ -157,7 +157,7 @@ ENV LEGUMISTA_CACHE_DIR=/var/cache/legumista
 VOLUME /var/cache/legumista
 
 # The workspace: local file arguments to the genomics tools are confined here, and
-# --allow-write output lands here.
+# the full toolset's output lands here.
 WORKDIR /work
 USER legumista
 
@@ -167,12 +167,11 @@ RUN set -eux; \
     python -c "\
 from legumista_agent.mcp_server import build_server, _HANDLERS; \
 build_server(); \
-missing = {'lis_find','lis_files','lis_gene','samtools','bcftools','fasta_fetch',\
-'tabix_query','ncbi_datasets','ncbi_entrez','read_paper',\
-'mine_gene_proteins','mine_gene_families','mine_gene_ontology',\
-'mine_gene_expression','mine_gene_symbol',\
-'mine_gene_family_members','mine_trait_qtls','mine_trait_gwas',\
-'mine_marker_position','verify_ids','lis_survey','lis_lineage','lis_synteny'} \
+missing = {'lis_find','lis_files','lis_gene','samtools','bcftools','read_region',\
+'ncbi_datasets','ncbi_entrez','read_paper',\
+'mine_gene','mine_gene_symbol',\
+'mine_gene_family_members','mine_trait',\
+'mine_marker_position','verify_ids','lis_synteny'} \
 - set(_HANDLERS); \
 assert not missing, missing; \
 print(len(_HANDLERS), 'tools served')"; \
@@ -198,7 +197,7 @@ print('catalog source', s.catalog_url()); \
 print('cache dir', s.cache_dir())"
 
 # Everything is one command: start the MCP server with `legumista mcp` (stdio by default).
-# Extra args (e.g. -t http, --allow-write) pass straight through.
+# Extra args (e.g. -t http, --toolset full) pass straight through.
 # Documents the HTTP port; publish it with -p. Deliberately no HEALTHCHECK: the
 # default transport is stdio, which serves no HTTP endpoint, so a baked-in probe
 # would mark every stdio container unhealthy. For a long-running HTTP server pass

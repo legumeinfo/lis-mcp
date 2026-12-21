@@ -63,10 +63,10 @@ def mcp(
              "_KEY_FILE). Off by default."),
 ):
     """Start a spec-compliant FastMCP server exposing legumista's tools: the LIS Data
-    Store catalog (lis_find/lis_files/lis_gene/lis_synteny, lis_survey/lis_lineage),
+    Store catalog (lis_find/lis_files/lis_gene/lis_synteny),
     InterMine queries against the LIS mines, scholarly search and read_paper, NCBI
-    datasets + EDirect, and the pysam genomics suite (samtools, bcftools, tabix,
-    fasta_fetch)."""
+    datasets + EDirect, and the pysam genomics suite (samtools, bcftools,
+    read_region, tabix_index)."""
     if transport not in ("stdio", "http"):
         _err(f"[!] unknown transport {transport!r} — use 'stdio' or 'http'.")
         raise typer.Exit(1)

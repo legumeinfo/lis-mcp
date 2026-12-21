@@ -409,8 +409,8 @@ def _resolve_family(family, record, index, sel):
     family_set = _family_set_of(family)
     if not family_set:
         sel.error = (f"error: {family!r} is not a family id this server knows — expected a "
-                     "'legume.fam3.' or 'legfed_v1_0.' family (mine_gene_families "
-                     "lists a gene's families).")
+                     "'legume.fam3.' or 'legfed_v1_0.' family (mine_gene with "
+                     "about='families' lists a gene's families).")
         return []
     url, err = _load_families(record, family_set)
     if err:
@@ -803,41 +803,30 @@ def resolve(selector) -> Selection:
 SELECTOR_SCHEMA = {
     "type": "object",
     "description": ("A gene selector: a gene list by definition, exactly one of ids, "
-                    "region, family or ncbi. The server resolves it on every call, so the "
-                    "same selector can be reused. The reply accounts for every input "
-                    "(resolved directly, via symbol, via superseded ID, not found, or "
-                    "refused: one annotation per selection); report a miss with the "
-                    "routes it names."),
+                    "region, family or ncbi, in one annotation; resolved afresh on every "
+                    "call, so it can be reused. The reply accounts for every input: "
+                    "report a miss with the routes it names."),
     "properties": {
         "ids": {"type": "array", "items": {"type": "string"},
                 "description": "Up to 200 gene IDs, curated symbols or superseded IDs; "
                                "collection is needed unless an ID is fully qualified."},
         "region": {"type": "string",
                    "description": "'contig:start-end', 1-based: genes whose coding "
-                                  "extent overlaps it. If the assembly has several "
-                                  "annotations, the reply lists them to choose from."},
+                                  "extent overlaps it."},
         "family": {"type": "string",
                    "description": "A legume.fam3 or legfed_v1_0 family id; needs "
-                                  "collection. Its members in that annotation, read "
-                                  "from its own assignment file, so the list is "
-                                  "complete."},
+                                  "collection: all its members in that annotation."},
         "ncbi": {"type": "array", "items": {"type": "string"},
-                 "description": "NCBI Gene IDs (LOC…, GeneID:<n> or the bare number); "
-                                "needs collection. Placed by locus "
-                                "where NCBI annotates the same assembly, matched by "
-                                "identical sequence length (otherwise 'not placed'); "
-                                "each row keeps NCBI's name, which can separate "
-                                "paralogs that LIS describes alike."},
+                 "description": "NCBI Gene IDs (LOC…, GeneID:<n> or the number); needs "
+                                "collection. Placed by locus where NCBI annotates the "
+                                "same assembly, else 'not placed'."},
         "collection": {"type": "string", "description": "The annotation collection."},
         "translate_to": {"type": "string",
-                         "description": "Another annotation to move the selection to. "
-                                        "Same assembly: by locus overlap, so renamed "
-                                        "genes map. Same species, other assembly: by "
-                                        "gene name or synonym file. Across species: "
-                                        "through shared gene families, one-to-many, so "
-                                        "a match can be a paralog."},
+                         "description": "Another annotation to move the selection to: "
+                                        "by locus on the same assembly, by name or "
+                                        "synonym across assemblies, by gene family "
+                                        "across species (one-to-many: may be a paralog)."},
         "offset": {"type": "integer",
-                   "description": "Genes to skip, for paging; the reply names the next "
-                                  "offset."},
+                   "description": "Genes to skip; the reply names the next offset."},
     },
 }

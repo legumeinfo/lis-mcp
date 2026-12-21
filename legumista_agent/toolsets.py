@@ -40,14 +40,13 @@ TOOLSETS = ("public", "full")
 # update docs/marketplace-submission.md and the listings' test cases with it.
 PUBLIC_TOOLS = frozenset({
     # LIS Data Store
-    "lis_survey", "lis_find", "lis_files", "lis_gene", "lis_lineage", "lis_synteny",
+    "lis_find", "lis_files", "lis_gene", "lis_synteny",
     "extract_features", "jbrowse_link", "gcv_link",
     # LIS mines
-    "mine_search", "mine_gene_search", "mine_gene_symbol", "mine_gene_families",
-    "mine_gene_family_members", "mine_gene_ontology", "mine_gene_proteins",
-    "mine_gene_expression", "mine_trait_qtls", "mine_trait_gwas", "mine_marker_position",
+    "mine_search", "mine_gene_search", "mine_gene_symbol", "mine_gene",
+    "mine_gene_family_members", "mine_trait", "mine_marker_position",
     # Reading inside LIS's indexed files (read subcommands only: public never writes)
-    "samtools", "bcftools", "fasta_fetch", "tabix_query",
+    "samtools", "bcftools", "read_region",
     # Checking
     "verify_ids",
     # Literature and NCBI: no official hosted connector covers these as they are used

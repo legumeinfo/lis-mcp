@@ -118,9 +118,8 @@ def catalog(tmp_path, monkeypatch):
     path = tmp_path / "catalog.json"
     path.write_text(json.dumps(CATALOG), encoding="utf-8")
     monkeypatch.setattr(C, "CATALOG_PATH", str(path))
-    # lis_lineage checks each DOI's retraction status; answer "no notices" by default so
-    # no test depends on the network guard's STATUS UNKNOWN text. Tests about flags
-    # override this.
+    # Answer "no notices" for any DOI status check by default, so no test depends on the
+    # network guard's STATUS UNKNOWN text. Tests about flags override this.
     from legumista_agent import pubstatus
     monkeypatch.setattr(pubstatus, "check_doi",
                         lambda doi: {"status": "ok", "notices": [], "checked": "crossref"})
@@ -142,12 +141,15 @@ def _survey(**kw):
 
 
 # --- availability ---------------------------------------------------------------------
-def test_tools_are_registered_read_only():
-    tools = {t.name: t for t in C.catalog_tools()}
-    assert set(tools) == {"lis_survey", "lis_lineage"}
-    for tool in tools.values():
-        assert tool.read_only is True
-        assert tool.parameters.get("additionalProperties") is False
+def test_lis_find_is_the_one_discovery_tool():
+    """lis_survey merged into lis_find, and lis_lineage into lis_files: one entry point
+    to the catalog, and genus/species gave way to taxon, which takes a genus alone."""
+    from legumista_agent.tools_lis import lis_tools
+    tools = {t.name: t for t in lis_tools()}
+    assert "lis_survey" not in tools and "lis_lineage" not in tools
+    props = tools["lis_find"].parameters["properties"]
+    assert {"taxon", "type", "needs", "query"} <= set(props)
+    assert not {"genus", "species"} & set(props)
 
 
 def test_without_a_catalog_the_tools_explain_rather_than_fail(no_catalog):
@@ -206,13 +208,14 @@ def test_loading_is_attempted_once(catalog, monkeypatch):
 def test_every_answer_names_the_catalog_that_produced_it(catalog):
     """A cached catalog is only as good as its last build, so staleness has to be
     visible at the point of use rather than discovered later."""
+    from legumista_agent.tools_lis import _files
     for out in (_survey(), _survey(taxon="Glycine max"),
-                C._lineage({"collection": "Wm82.gnm4.ann1.T8TQ"})):
+                _files({"collection": "Wm82.gnm4.ann1.T8TQ"})):
         assert "catalog built 2026-09-08T12:00:00Z" in out
         assert "abc123de" in out  # short commit
 
 
-# --- lis_survey -----------------------------------------------------------------------
+# --- the survey views (lis_find with no arguments, taxon, needs) ---------------------
 def test_survey_without_arguments_returns_the_full_catalog_map(catalog):
     """The no-argument survey is the discovery call: the same map the full toolset puts
     in its instructions, so the public toolset and clients that cut the instructions
@@ -261,48 +264,54 @@ def test_survey_resolves_common_names_and_abbreviations(catalog):
         assert "Glycine max:" in out, name
 
 
-# --- lis_lineage ----------------------------------------------------------------------
-def test_lineage_walks_to_the_parent_genome(catalog):
-    out = C._lineage({"collection": "Wm82.gnm4.ann1.T8TQ"})
-    assert "Wm82.gnm4.ann1.T8TQ" in out
-    assert "derived from Wm82.gnm4.4PTR" in out
+# --- what to cite: lis_files, from the catalog alone -----------------------------------
+def _cite(collection):
+    from legumista_agent.tools_lis import _files
+    out = _files({"collection": collection})
+    lines = out.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("to cite")), None)
+    if start is None:
+        return ""
+    block = [lines[start]]
+    for line in lines[start + 1:]:
+        if not line.startswith("  "):
+            break
+        block.append(line)
+    return "\n".join(block)
 
 
-def test_lineage_accepts_a_collection_built_from_a_gene_id(catalog):
-    out = C._lineage({"collection": "glyma.Wm82.gnm4.ann1"})
-    assert "lineage of Wm82.gnm4.ann1.T8TQ" in out
-    assert "derived from Wm82.gnm4.4PTR" in out
+def test_files_lists_what_to_cite_along_the_chain_once_each(catalog):
+    """The annotation and its genome share a DOI; citing must not double-count, and the
+    DOI is credited to the collection that records it."""
+    block = _cite("Wm82.gnm4.ann1.T8TQ")
+    assert block.startswith("to cite: 1 publication(s) along its derived_from chain")
+    assert "verify each with verify_ids or read_paper before citing" in block
+    assert block.count("10.1111/tpj.14500") == 1
+    assert "10.1111/tpj.14500   this collection" in block
 
 
-def test_lineage_dedupes_the_citation_bundle(catalog):
-    """The annotation and its genome share a DOI; citing must not double-count."""
-    out = C._lineage({"collection": "Wm82.gnm4.ann1.T8TQ"})
-    assert "1 publication(s)" in out
-    assert out.count("10.1111/tpj.14500") == 3  # once per chain entry, once in bundle
-
-
-def test_lineage_accepts_a_full_path(catalog):
-    """Agents carry paths around; accept either form."""
-    by_path = C._lineage({"collection": "Glycine/max/annotations/Wm82.gnm4.ann1.T8TQ"})
-    by_id = C._lineage({"collection": "Wm82.gnm4.ann1.T8TQ"})
-    assert by_path == by_id
-
-
-def test_lineage_says_when_the_collection_has_no_publication_of_its_own(catalog):
+def test_files_says_when_the_collection_has_no_publication_of_its_own(catalog):
     """Its parent's DOI was the only one listed, and was cited as the collection's."""
     doc = json.loads(open(C.CATALOG_PATH).read())
     child = next(c for c in doc["collections"] if c.get("derived_from"))
     child.pop("publication_doi", None)
     open(C.CATALOG_PATH, "w").write(json.dumps(doc))
     C.reset()
-    out = C._lineage({"collection": child["id"]})
-    assert "doi: none recorded for this collection" in out
-    assert f"{child['id']} records NO publication of its own" in out
+    from legumista_agent.tools_lis import _files
+    out = _files({"collection": child["id"]})
+    assert "records no publication of its own; its sources' are under 'to cite'" in out
+    block = _cite(child["id"])
+    assert "this collection" not in block
+    assert f"{child['derived_from'][0]}" in block
 
 
-def test_lineage_miss_and_missing_argument_are_distinct(catalog):
-    assert "missing 'collection'" in C._lineage({"collection": ""})
-    assert "no collection with id" in C._lineage({"collection": "NoSuchThing"})
+def test_what_to_cite_never_makes_a_request(catalog, monkeypatch):
+    """The catalog records no retraction status, and a live check per DOI would slow
+    every lis_files call: status is verify_ids' and read_paper's job."""
+    from legumista_agent import pubstatus
+    monkeypatch.setattr(pubstatus, "check_doi",
+                        lambda doi: (_ for _ in ()).throw(AssertionError("no live check")))
+    assert _cite("Wm82.gnm4.ann1.T8TQ")
 
 
 # --- shared plumbing with tools_lis ---------------------------------------------------
@@ -379,13 +388,13 @@ def test_full_instructions_include_the_map_when_a_catalog_is_loaded(catalog):
     assert "LIS Data Store map" in (build_server(toolset="full").instructions or "")
 
 
-def test_public_instructions_omit_the_map_and_point_to_lis_survey(catalog):
-    """The public toolset leaves the map to lis_survey, which every client reaches."""
+def test_public_instructions_omit_the_map_and_point_to_lis_find(catalog):
+    """The public toolset leaves the map to lis_find, which every client reaches."""
     from legumista_agent.mcp_server import build_server
 
     text = build_server(toolset="public").instructions or ""
     assert "LIS Data Store map" not in text
-    assert "`lis_survey` with no arguments returns the full catalog" in text
+    assert "`lis_find` with no arguments returns the full catalog" in text
 
 
 def test_server_instructions_omit_the_map_without_a_catalog(no_catalog):
@@ -526,26 +535,6 @@ def test_startup_with_no_cache_and_no_network_reports_unavailable(unpinned, monk
     text = C.catalog_unavailable()
     assert "no LIS catalog is loaded" in text
     assert S.catalog_url() in text, "the message must name the URL it tried"
-
-
-def test_lineage_flags_a_retracted_publication(catalog, monkeypatch):
-    from legumista_agent import pubstatus
-    monkeypatch.setattr(pubstatus, "check_doi", lambda doi: pubstatus.from_crossref(
-        {"updated-by": [{"DOI": "10.1111/notice", "type": "retraction",
-                         "source": "publisher", "updated": {"date-parts": [[2024, 1, 5]]}}]}))
-    out = C._lineage({"collection": "Wm82.gnm4.ann1.T8TQ"})
-    assert "10.1111/tpj.14500   RETRACTED (retraction 10.1111/notice, 2024-01-05" in out
-
-
-def test_lineage_uses_build_time_status_without_a_request(catalog, monkeypatch):
-    from legumista_agent import pubstatus
-    ctl = C.controller()
-    monkeypatch.setitem(ctl.document, "publications",
-                        {"10.1111/tpj.14500": {"status": "ok", "notices": []}})
-    monkeypatch.setattr(pubstatus, "check_doi",
-                        lambda doi: (_ for _ in ()).throw(AssertionError("no live check")))
-    out = C._lineage({"collection": "Wm82.gnm4.ann1.T8TQ"})
-    assert "10.1111/tpj.14500   -> read_paper" in out
 
 
 def test_resolve_taxon_reports_what_is_wrong_with_the_name(catalog, monkeypatch):

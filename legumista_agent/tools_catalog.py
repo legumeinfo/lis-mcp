@@ -47,7 +47,6 @@ the length of one call, so an in-flight tool never sees a half-swapped catalog.
     LEGUMISTA_DSCENSOR_PATH  optional: a dscensor source checkout, for running against
                              a working tree instead of an installed package
 """
-import asyncio
 import difflib
 import os
 import re
@@ -56,7 +55,6 @@ import threading
 from dataclasses import dataclass, field
 
 from . import catalog_source, toolsets
-from .tool import Tool
 from .tools_native import _cap
 
 # A pinned catalog is operator configuration, so it comes from the environment and is
@@ -432,7 +430,7 @@ def resolve_taxon(text: str, ctl=None) -> TaxonMatch:
     return match
 
 
-# --- lis_survey ----------------------------------------------------------------------
+# --- the survey views lis_find answers with -----------------------------------------
 def _survey(args) -> str:
     ctl = controller()
     if ctl is None:
@@ -481,8 +479,9 @@ def _survey(args) -> str:
             counts[coll["genus"]] = counts.get(coll["genus"], 0) + 1
         return _cap(catalog_map()
                     + f"\n{len(counts)} genera, {len(ctl.collections)} collections. Pass "
-                      "'taxon' for one species or genus (with its synteny partners), or "
-                      "'needs' for the species that hold several data types at once.")
+                      "'taxon' for one species or genus (with its synteny partners), "
+                      "'type' for collections, or 'needs' for the species that hold "
+                      "several data types at once.")
 
     types = ctl.list_types(genus=genus, species=species)
     scope = f"{genus} {species}".strip()
@@ -506,116 +505,11 @@ def _survey(args) -> str:
     return _cap("\n".join(lines))
 
 
-# --- lis_lineage ---------------------------------------------------------------------
-def _lineage(args) -> str:
-    ctl = controller()
-    if ctl is None:
-        return catalog_unavailable()
-    identifier = (args.get("collection") or "").strip()
-    if not identifier:
-        return ("error: missing 'collection' — a collection id as lis_find prints it "
-                "(<strain>.gnmN.annN.<key>).")
-    # Accept a full path as well as a bare id; agents carry paths around.
-    if "/" in identifier:
-        identifier = identifier.rstrip("/").split("/")[-1]
-    hits, _exact = match_collections(ctl, identifier)
-    if len({c["id"] for c in hits}) == 1:
-        identifier = hits[0]["id"]
-
-    result = ctl.lineage(identifier)
-    if not result["found"]:
-        return (f"no collection with id {identifier!r} in the catalog. "
-                f"{catalog_stamp(ctl)}")
-
-    lines = [catalog_stamp(ctl), f"\nlineage of {identifier}:"]
-    for step, entry in enumerate(result["chain"]):
-        arrow = "" if step == 0 else "  derived from "
-        lines.append(f"  {arrow}{entry['id']}  ({entry['type']})")
-        if entry.get("publication_title"):
-            lines.append(f"      {entry['publication_title']}")
-        if entry.get("publication_doi"):
-            lines.append(f"      doi: {entry['publication_doi']}")
-        else:
-            lines.append("      doi: none recorded for this collection")
-        if entry.get("license"):
-            lines.append(f"      license: {entry['license']}")
-    if result["dois"]:
-        from . import pubstatus  # lazy: keeps the catalog import-light
-        # The requested collection's own DOI, or the lack of one, is stated before the
-        # bundle: an agent asked for an annotation's publication once cited its parent
-        # assembly's, the only DOI listed.
-        own = result["chain"][0] if result["chain"] else {}
-        if not own.get("publication_doi"):
-            lines.append(f"\n{identifier} records NO publication of its own; every DOI "
-                         "below belongs to a collection it was derived from.")
-        lines.append(
-            f"\nciting this result means citing {len(result['dois'])} publication(s):"
-        )
-        published = ctl.document.get("publications") or {}   # build-time status, if any
-        for doi in result["dois"]:
-            status = published.get(doi) or pubstatus.check_doi(doi)
-            flag = pubstatus.describe(status)
-            lines.append(f"  {doi}" + (f"   {flag}" if flag else "")
-                         + "   -> " + toolsets.hint("lit.doi", "lit.fulltext"))
-    else:
-        lines.append("\nno publication DOI is published for anything in this chain.")
-    return _cap("\n".join(lines))
-
-
-def _mk(name, description, params, sync_fn):
-    async def run(a, _f=sync_fn):
-        return await asyncio.to_thread(_f, a)
-    return Tool(name=name, description=description, parameters=params,
-                read_only=True, run=run)
-
-
-def catalog_tools() -> list:
-    """Whole-store tools, available only when a catalog is configured.
-
-    lis_survey reads only the resident catalog, so it is closed-world (MCP
-    openWorldHint false); lis_lineage checks each DOI with Crossref and doi.org."""
-    tools = [
-        _mk("lis_survey",
-            "The full LIS catalog of legume species (soybean, peanut, common bean, cowpea, "
-            "Medicago…), for discovering what LIS holds. With no arguments: "
-            "every species in the Data Store, with its common name and five-letter "
-            "abbreviation and how many collections of each data type it holds (a type "
-            "absent from a species' line is zero), plus synteny partners. With taxon: one "
-            "species' or genus's data types and synteny partners. With needs: the species "
-            "that hold every one of several types at once. Read from the resident "
-            "catalog, instantly; a zero here is a finding, not a gap.",
-            {"type": "object",
-             "properties": {
-                 "taxon": {"type": "string",
-                           "description": "Species or genus: Latin name, common name "
-                                          "or abbreviation, e.g. 'Glycine max', "
-                                          "'soybean', 'glyma'. Omit both arguments "
-                                          "for the full catalog."},
-                 "needs": {"type": "array", "items": {"type": "string"},
-                           "description": "Collection types that must ALL be present, "
-                                          "e.g. ['diversity','expression']. Answers "
-                                          "across all species; taxon is ignored with it."}},
-             "additionalProperties": False}, _survey),
-        _mk("lis_lineage",
-            "What to cite for a dataset: walks a collection's derived_from chain to "
-            "the assembly and returns every publication DOI the result rests on, "
-            "de-duplicated, with retraction status. A collection with no publication "
-            "of its own is marked so, and the DOIs listed are then its sources'.",
-            {"type": "object",
-             "properties": {"collection": {"type": "string",
-                                           "description": "Collection id or path."}},
-             "required": ["collection"], "additionalProperties": False}, _lineage),
-    ]
-    for tool in tools:
-        tool.open_world = tool.name != "lis_survey"
-    return tools
-
-
 # --- resident map ---------------------------------------------------------------------
 # A compact projection of the catalog: every species, its names and its counts per type.
 # The full toolset appends it to the MCP server's instructions, so the model starts
 # oriented instead of spending turns on exploratory calls ("which genera exist?", "what
-# does Glycine max have?", "what is soybean called here?"); lis_survey with no arguments
+# does Glycine max have?", "what is soybean called here?"); lis_find with no arguments
 # returns it in every toolset.
 #
 # Sizing, measured: the full catalog is ~557,000 tokens and one species' full records is

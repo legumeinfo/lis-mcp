@@ -309,8 +309,9 @@ def test_find_stamps_every_answer(catalog):
 def test_files_separates_addressable_from_unindexed(catalog):
     out = L._files({"collection": ANN})
     accessible, unindexed = out.split("NOT INDEXED")
-    assert "protein_primary.faa.gz" in accessible and "fasta_fetch" in accessible
-    assert "gene_models_main.gff3.gz" in accessible and "tabix_query" in accessible
+    assert "protein_primary.faa.gz" in accessible and "read_region" in accessible
+    assert "gene_models_main.gff3.gz" in accessible
+    assert "fasta_fetch" not in out and "tabix_query" not in out
     assert "legume.fam3.VLMQ.gfa.tsv.gz" in unindexed
     assert catalog == []  # answered entirely from memory
 
@@ -334,7 +335,7 @@ def test_files_shows_the_whole_record(catalog):
     out = L._files({"collection": ANN})
     for line in ("type: annotations", "taxon: Glycine max (taxid 3847)",
                  "genotype: Williams 82", "expression_unit: TPM",
-                 "derived_from: Wm82.gnm4.4PTR   -> lis_lineage",
+                 "derived_from: Wm82.gnm4.4PTR",
                  "bioproject: PRJNA1  (inherited from derived_from)"):
         assert line in out, line
 
@@ -357,10 +358,13 @@ def test_files_names_the_tool_that_reads_an_unindexed_file_whole(catalog):
     assert syn[1].strip() == "read by lis_gene, to resolve superseded gene IDs"
 
 
-def test_files_routes_an_indexed_vcf_to_bcftools(catalog):
-    """A .tbi on a VCF means bcftools, not tabix_query — same index, different reader."""
+def test_files_routes_every_indexed_table_to_read_region(catalog):
+    """A tabix-indexed VCF reads at a locus like any other table; bcftools is for
+    analysis, which its own description says."""
     out = L._files({"collection": "Glycine/max/diversity/Wm82.gnm2.div.X_2020"})
-    assert "bcftools" in out and "SNPdata.vcf.gz" in out
+    vcf = next(line for line in out.splitlines() if "SNPdata.vcf.gz" in line)
+    following = out.split(vcf, 1)[1].splitlines()[1]
+    assert "read_region(path=URL" in following
 
 
 def test_files_states_how_the_file_list_was_obtained(catalog):
@@ -464,9 +468,9 @@ def test_files_unknown_collection_is_an_honest_miss(catalog):
 def test_gene_resolves_locus_and_sequence_handles(catalog):
     out = L._gene({"gene": "Glyma.12G040000", "collection": ANN})
     assert "coding extent:  glyma.Wm82.gnm4.Gm12:2,875,801-2,879,231" in out  # 0-based BED
-    assert "fasta_fetch(" in out and "protein_primary.faa.gz" in out
+    assert "protein: read_region(" in out and "protein_primary.faa.gz" in out
     assert "region='glyma.Wm82.gnm4.ann1.Glyma.12G040000.1'" in out
-    assert "tabix_query(" in out
+    assert "models: read_region(" in out
     assert "publication_doi: 10.1111/tpj.14500" in out
 
 
@@ -909,7 +913,7 @@ def test_the_gene_span_comes_from_the_gff3_and_sets_the_region(catalog):
     out = L._gene({"gene": "GmNARK", "collection": ANN})
     assert "gene span:  glyma.Wm82.gnm4.Gm12:2,875,521-2,879,322 (-)" in out
     assert "UTRs included" in out
-    assert "region string for tabix_query/samtools (gene span): " \
+    assert "region string for read_region/samtools (gene span): " \
         "glyma.Wm82.gnm4.Gm12:2875521-2879322" in out
     assert "region='glyma.Wm82.gnm4.Gm12:2875521-2879322'" in out       # the models call
 
@@ -994,3 +998,30 @@ def test_one_gene_reply_lists_its_neighbours(catalog):
     assert "Peroxidase superfamily protein" in out
     # the collection's DOI still closes the gene's own entry, after the neighbours
     assert out.index("neighbours:") < out.index("publication_doi: 10.1111/tpj.14500")
+
+
+# --- lis_find: one discovery tool, drilled into by its arguments ----------------------
+def test_find_without_arguments_is_the_full_catalog_map(catalog):
+    from legumista_agent.tools_catalog import catalog_map
+    out = _find()
+    assert out.startswith(catalog_map().splitlines()[0])
+    assert "Pass 'taxon' for one species or genus" in out and "'type'" in out
+
+
+def test_find_with_needs_lists_the_species_that_hold_every_type(catalog):
+    out = _find(needs=["annotations", "qtl"])
+    assert "species hold ALL of: annotations, qtl" in out and "Glycine max" in out
+
+
+def test_find_taxon_summary_has_counts_partners_and_identifiers(catalog):
+    """The survey's counts, plus what lis_find always gave: taxid and abbreviation."""
+    out = _find(taxon="Glycine max")
+    assert "collections across" in out and "taxid:3847" in out
+    assert "Pass 'type' to list its collections" in out
+
+
+def test_find_type_lists_collections_in_a_genus_or_the_whole_catalog(catalog):
+    """These used to ignore the type and list species or genera instead."""
+    for out in (_find(taxon="Glycine", type="annotations"), _find(type="annotations")):
+        assert "Wm82.gnm4.ann1.T8TQ" in out and "across species" in out
+        assert "taxon: Glycine max" in out

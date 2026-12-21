@@ -28,7 +28,8 @@ The request is a JSON object with an `op`:
     dispatch   module, sub, argv: pysam.<module>.<sub>(*argv)
                out_path: optional, write the captured stdout here instead of returning it
                head_bytes: how much captured stdout to send back
-    fasta      path, contig, start, end, max_seq: a subsequence (fasta_fetch)
+    fasta      path, contig, start, end, max_seq: a subsequence (read_region)
+    names      path, limit: the FASTA's sequence names and lengths, from its .fai
     tabix      path, contig, start, end, limit: feature lines, or contigs if no contig
     samples    path: the sample names in a VCF/BCF header
     batch      items: many small reads in one process, each file opened once — for a
@@ -81,6 +82,21 @@ def _fasta(req: dict) -> dict:
     finally:
         fa.close()
     return {"seq": seq, "start": start, "end": end, "span": span, "truncated": truncated}
+
+
+def _fasta_names(req: dict) -> dict:
+    import pysam
+
+    try:
+        fa = pysam.FastaFile(req["path"])
+    except Exception as e:  # noqa: BLE001 - reported to the parent
+        return _error(e)
+    try:
+        names, lengths = list(fa.references), list(fa.lengths)
+    finally:
+        fa.close()
+    limit = req.get("limit") or len(names)
+    return {"names": list(zip(names[:limit], lengths[:limit])), "total": len(names)}
 
 
 def _open_tabix(pysam, path):
@@ -183,7 +199,8 @@ def _batch(req: dict) -> dict:
 def _run(req: dict) -> dict:
     op = req.get("op", "dispatch")
     if op != "dispatch":
-        return {"fasta": _fasta, "tabix": _tabix, "samples": _samples,
+        return {"fasta": _fasta, "names": _fasta_names, "tabix": _tabix,
+                "samples": _samples,
                 "batch": _batch}[op](req)
     from pysam.utils import SamtoolsError
 

@@ -34,7 +34,7 @@ Curated gene *symbols* used to be a third such read; they are now carried in the
 catalog itself, so ``GmNARK`` resolves without touching the network at all.
 
 Design, unchanged: these tools **resolve, they do not retrieve**. They return URLs and
-sequence names that `fasta_fetch`, `tabix_query`, `bcftools` and `samtools` read, and
+sequence names that `read_region`, `bcftools` and `samtools` read, and
 DOIs that `read_paper` follows.
 """
 import asyncio
@@ -48,7 +48,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import toolsets
 from .results import count_phrase, fail
 from .tool import Tool
-from .tools_catalog import (catalog_stamp, catalog_unavailable, controller,
+from .tools_catalog import (_survey, catalog_stamp, catalog_unavailable, controller,
                             looks_like_gene_name, match_collections, resolve_taxon)
 from .tools_native import MAX_CHARS, _cap, _get_bytes, _validate_url
 
@@ -65,13 +65,12 @@ _GENE_PREFIX_RE = re.compile(r"^[a-z]{4,6}\.[A-Za-z0-9_-]+\.gnm\d+\.ann\d+\.")
 
 # Index siblings -> how the existing toolset reads the file they belong to.
 _ACCESS_BY_INDEX = {
-    ".fai": ("fasta_fetch", "fasta_fetch(path=URL, region='<seq name>' or 'seq:start-end')"),
-    ".tbi": ("tabix_query", "tabix_query(path=URL, region='contig:start-end')"),
-    ".csi": ("tabix_query", "tabix_query(path=URL, region='contig:start-end')"),
+    ".fai": ("read_region", "read_region(path=URL, region='<seq name>' or 'seq:start-end')"),
+    ".tbi": ("read_region", "read_region(path=URL, region='contig:start-end')"),
+    ".csi": ("read_region", "read_region(path=URL, region='contig:start-end')"),
     ".bai": ("samtools", "samtools(args=['view', URL, 'contig:start-end'])"),
     ".crai": ("samtools", "samtools(args=['view', URL, 'contig:start-end'])"),
 }
-_VARIANT_EXT = (".vcf.gz", ".bcf")
 _SYNONYM_SUFFIXES = (".synonym.txt.gz", ".info_synonyms.txt.gz")
 
 
@@ -83,8 +82,6 @@ def _file_url(record, name):
 def _access_for(entry):
     """(tool, how) for a catalog file entry, or (None, "") when it has no index."""
     for suffix in entry.get("i") or []:
-        if suffix in (".tbi", ".csi") and entry["n"].endswith(_VARIANT_EXT):
-            return "bcftools", "bcftools(args=['view','-H','-r','contig:start-end',URL])"
         tool, how = _ACCESS_BY_INDEX.get(suffix, (None, ""))
         if tool:
             return tool, how
@@ -145,31 +142,96 @@ def _lookup(spec):
 
 # --- lis_find -------------------------------------------------------------------------
 def _find(args) -> str:
+    """The catalog, drilled into by the arguments given: nothing for the whole map, a
+    taxon for its summary, a type for collections, a query for ids, needs for the species
+    holding several types. One discovery tool, so no turn starts by choosing between two
+    that overlap."""
     ctl = controller()
     if ctl is None:
         return catalog_unavailable()
-    genus = (args.get("genus") or "").strip()
-    species = (args.get("species") or "").strip()
-    taxon = (args.get("taxon") or "").strip()
+    # genus/species are no longer advertised (taxon takes a genus alone), but a caller
+    # that still sends them is answered rather than refused.
+    taxon = (args.get("taxon") or "").strip() or " ".join(
+        p for p in ((args.get("genus") or "").strip(), (args.get("species") or "").strip())
+        if p)
     ctype = (args.get("type") or "").strip()
     raw_query = (args.get("query") or "").strip()
-    query = raw_query.lower()
+    needs = [str(t).strip() for t in (args.get("needs") or []) if str(t).strip()]
     limit = max(1, min(int(args.get("max_results") or MAX_RESULTS), 25))
 
-    # Resolve whatever naming the caller used (Latin name in any case, abbreviation,
-    # common name). An unrecognised NAME is reported as such, never as absent data.
-    spec = taxon or " ".join(p for p in (genus, species) if p)
-    note = ""
-    if spec:
-        match = resolve_taxon(spec, ctl)
+    if needs:
+        return _survey({"needs": needs})
+    if not (taxon or ctype or raw_query):
+        return _survey({})
+    genus, species, note = "", "", ""
+    if taxon:
+        # Resolve whatever naming the caller used (Latin name in any case, abbreviation,
+        # common name). An unrecognised NAME is reported as such, never as absent data.
+        match = resolve_taxon(taxon, ctl)
         if not match.ok:
             return f"{match.problem()}\n{catalog_stamp(ctl)}"
         genus, species, note = match.genus, match.species, match.note()
-    if query:
+    if raw_query:
         out = _search(ctl, genus, species, ctype, raw_query, limit)
+    elif ctype:
+        out = _collections_of(ctl, genus, species, ctype, limit)
     else:
-        out = _find_resolved(ctl, genus, species, ctype, query, limit)
+        return _taxon_summary(ctl, genus, species, taxon)
     return f"{note}\n{out}" if note else out
+
+
+def _taxon_summary(ctl, genus, species, taxon) -> str:
+    """One species' or genus's data types with counts and synteny partners (the survey's
+    view), plus the identifiers a species is known by and a genus's species."""
+    out = _survey({"taxon": taxon})
+    # How the name was read comes first, as in every other lis_find reply.
+    first, _sep, rest = out.partition("\n")
+    if rest.startswith("(interpreting"):
+        note, _sep, rest = rest.partition("\n")
+        out = f"{note}\n{first}\n{rest}"
+    scoped = [c for c in ctl.collections
+              if c["genus"] == genus and (not species or c["species"] == species)]
+    extra = []
+    if species and scoped:
+        sample = scoped[0]
+        ids = [f"taxid:{sample['taxid']}" if sample.get("taxid") else "",
+               f"abbrev:{sample['scientific_name_abbrev']}"
+               if sample.get("scientific_name_abbrev") else ""]
+        if any(ids):
+            extra.append(f"{genus} {species}  " + "  ".join(x for x in ids if x))
+    elif scoped:
+        groups = sorted({c["species"] for c in scoped})
+        extra.append(f"{genus}: {len(groups)} species/collection group(s): "
+                     + ", ".join(groups))
+    if scoped:
+        extra.append("Pass 'type' to list its collections (with synopsis, genotype and "
+                     "publication_doi).")
+    return _cap(out + ("\n\n" + "\n".join(extra) if extra else ""))
+
+
+def _collections_of(ctl, genus, species, ctype, limit) -> str:
+    """Collections of one type, in a species, a genus or the whole catalog."""
+    stamp = catalog_stamp(ctl)
+    scoped = [c for c in ctl.collections
+              if (not genus or c["genus"] == genus)
+              and (not species or c["species"] == species)]
+    scope = " ".join(x for x in (genus, species) if x)
+    if genus and not scoped:
+        return f"no collections for {scope!r} in the catalog. {stamp}"
+    colls = [c for c in scoped if c["type"] == ctype]
+    base = "/".join(x for x in (genus, species, ctype) if x)
+    if not colls:
+        types = sorted({c["type"] for c in scoped})
+        return (f"no collections under {base}. Available types"
+                + (f" for {scope}" if scope else "") + ": " + ", ".join(types)
+                + f"\n{stamp}")
+    shown = sorted(colls, key=lambda c: (c["genus"], c["species"], c["id"]))[:limit]
+    lines = [f"{count_phrase(len(shown), len(colls), 'collection(s)')} under {base}"
+             + ("" if species else ", across species") + ":"]
+    for record in shown:
+        lines += _collection_lines(record, with_taxon=not species)
+    lines.append(stamp)
+    return _cap("\n".join(lines))
 
 
 def _collection_lines(record, with_taxon=False):
@@ -376,9 +438,9 @@ def _record_lines(record):
                      + "   -> " + toolsets.hint("lit.doi", "lit.fulltext"))
     else:
         lines.append("publication_doi: none — this collection records no publication of "
-                     "its own" + ("; its sources' are in lis_lineage" if parents else ""))
+                     "its own" + ("; its sources' are under 'to cite'" if parents else ""))
     if parents:
-        lines.append(f"derived_from: {text(parents)}   -> lis_lineage")
+        lines.append(f"derived_from: {text(parents)}")
     for key, label in _RECORD_FIELDS:
         if record.get(key):
             lines.append(f"{label}: {text(record[key])}"
@@ -386,6 +448,34 @@ def _record_lines(record):
     held = gcv_held(record)
     if held:
         lines.append(f"GCV sources: {', '.join(sorted(held))}   -> gcv_link")
+    return lines
+
+
+def _cite_lines(ctl, record):
+    """What citing this collection means: every publication DOI along its derived_from
+    chain, each with the collection it belongs to, from the catalog alone. No retraction
+    check here (the catalog records none, and a live check per DOI would slow every
+    call): the reply says to verify before citing."""
+    if ctl is None or not record.get("derived_from"):
+        return []          # its own publication_doi line above already says it all
+    result = ctl.lineage(record["id"])
+    if not result.get("found"):
+        return []
+    owners = {}
+    for entry in result.get("chain") or []:
+        if entry.get("publication_doi"):
+            owners.setdefault(entry["publication_doi"], entry)
+    if not owners:
+        return ["to cite: no publication DOI is recorded for this collection or anything "
+                "it derives from."]
+    lines = [f"to cite: {len(owners)} publication(s) along its derived_from chain "
+             "(verify each with verify_ids or read_paper before citing):"]
+    for doi, entry in owners.items():
+        whose = ("this collection" if entry["id"] == record["id"]
+                 else f"{entry['id']} ({entry.get('type') or '?'})")
+        lines.append(f"  {doi}   {whose}"
+                     + (f": {entry['publication_title']}"
+                        if entry.get("publication_title") else ""))
     return lines
 
 
@@ -409,7 +499,7 @@ def _files(args) -> str:
     ctl = controller()
     data = record.get("files", [])
 
-    head = _record_lines(record)
+    head = _record_lines(record) + _cite_lines(ctl, record)
     head.append(f"{len(data)} data file(s); base URL {record['base_url']}/")
 
     status = record.get("index_status", "unknown")
@@ -1002,17 +1092,17 @@ def _gene(args) -> str:
               f"{len(hits)} model(s): {', '.join(seq_names)}]",
               f"  coordinates: assembly {assembly}; 1-based, inclusive (converted from the "
               "BED's 0-based start). Coordinates on another assembly differ.",
-              f"  region string for tabix_query/samtools ("
+              f"  region string for read_region/samtools ("
               + ("gene span" if span else "coding extent; widen it to take in the UTRs")
               + f"): {contig}:{region_lo}-{region_hi}"]
     for label_text, suffix in (("protein", ".protein_primary.faa.gz"),
                                ("CDS", ".cds_primary.fna.gz")):
         hit = next((n for n in by_name if n.endswith(suffix)), None)
         if hit and ".fai" in (by_name[hit].get("i") or []):
-            lines.append(f"  {label_text}: fasta_fetch("
+            lines.append(f"  {label_text}: read_region("
                          f"path='{_file_url(record, hit)}', region='{seq_names[0]}')")
     if gff:
-        lines.append(f"  models: tabix_query(path='{_file_url(record, gff)}', "
+        lines.append(f"  models: read_region(path='{_file_url(record, gff)}', "
                      f"region='{contig}:{region_lo}-{region_hi}')")
     lines += _neighbour_lines(record, gff, bed, contig, gene_id)
     if record.get("publication_doi"):
@@ -1357,29 +1447,33 @@ def lis_tools() -> list:
     """Read-only tools for the LIS Data Store, served from the resident catalog."""
     tools = [
         _mk("lis_find",
-            "Find legume datasets: LIS Data Store collections (genomes, annotations, "
-            "expression, variants, maps…) in the resident catalog (instant, no "
-            "network). No arguments: the genera. taxon: its data types. taxon and "
-            "type: its collections, with synopsis, genotype, expression unit and "
-            "publication_doi. query matches collection ids as a case-insensitive "
-            "substring, across the whole catalog unless taxon or type narrow it; an "
-            "exact id is listed first, and a query no id contains is tried as a "
-            "collection written as a gene ID carries it, a data type and a taxon, the "
-            "reply saying which matched. Ids end in an arbitrary 4-character key "
-            "(<strain>.gnmN.annN.<key>): take them from here, never build them.",
+            "The LIS Data Store catalog of legume datasets (soybean, peanut, common bean, "
+            "cowpea, Medicago…), resident and instant; the arguments given choose how "
+            "deep. No arguments: the full catalog, every species with its common name, "
+            "five-letter abbreviation and collections per data type (a type absent from "
+            "a line is zero), for discovering what LIS holds. taxon: one species' or "
+            "genus' data types with counts, synteny partners, taxid and abbreviation, or "
+            "a genus' species. type, with or without taxon: collections (genomes, "
+            "annotations, expression, diversity, gwas, qtl, markers, synteny…) with "
+            "synopsis, genotype, expression unit and publication_doi. needs: the species "
+            "holding every one of several types at once. query: collection ids "
+            "containing it, case-insensitively; an exact id comes first, and a query no "
+            "id contains is tried as a collection written as a gene ID carries it. Ids "
+            "end in an arbitrary 4-character key (<strain>.gnmN.annN.<key>): take them "
+            "from here, never build them. A zero here is a finding, not a gap.",
             {"type": "object",
              "properties": {
                  "taxon": {"type": "string",
-                           "description": "Species: Latin name, common name or "
+                           "description": "Species or genus: Latin name, common name or "
                                           "abbreviation, e.g. 'Glycine max', 'soybean', "
-                                          "'glyma'."},
-                 "genus": {"type": "string",
-                           "description": "Genus alone, e.g. 'Glycine'."},
-                 "species": {"type": "string",
-                             "description": "Species epithet, e.g. 'max'."},
+                                          "'glyma', 'Vigna'."},
                  "type": {"type": "string",
                           "description": "Data type: genomes, annotations, diversity, "
                                          "gwas, expression, markers, qtl, synteny, …"},
+                 "needs": {"type": "array", "items": {"type": "string"},
+                           "description": "Data types that must ALL be present, e.g. "
+                                          "['diversity','expression']: the species that "
+                                          "hold them, across the catalog."},
                  "query": {"type": "string",
                            "description": "Case-insensitive substring of a collection "
                                           "id; searches the whole catalog unless "
@@ -1399,7 +1493,7 @@ def lis_tools() -> list:
             "from the naming convention and checked to exist) or PREDICTED (built "
             "from the convention, unchecked: a file may 404). FILE LIST UNAVAILABLE "
             "means the metadata is missing, not that the collection is empty. Protein "
-            "and CDS FASTAs are indexed by model name, so fasta_fetch with that name "
+            "and CDS FASTAs are indexed by model name, so read_region with that name "
             "as the region returns one sequence without a download. A parent's "
             "publication_doi is the parent's, not this collection's.",
             {"type": "object",
@@ -1448,7 +1542,7 @@ def lis_tools() -> list:
             "older, assembly per species: asking about another returns the one that "
             "has it. Ks scales with divergence between the pair: never turn it into a "
             "confidence tier. A species' pairs are often filed under its partners' "
-            "collections, so lis_survey can show it with no synteny.",
+            "collections, so lis_find can show it with no synteny.",
             {"type": "object",
              "properties": {
                  "genome": {"type": "string",

@@ -100,7 +100,7 @@ def _url(mine: str, xml: str, fmt: str, size: int = None, start: int = 0) -> str
 # --- response cache --------------------------------------------------------------------
 # A mine answer is deterministic for the life of a request: the same PathQuery at the same
 # size returns the same rows. An agent working one gene re-issues them anyway — asking for
-# a gene's family members re-derives the gene->family mapping `mine_gene_families`
+# a gene's family members re-derives the gene->family mapping `mine_gene` (about='families')
 # just fetched — so identical queries are collapsed to one round trip.
 #
 # ONLY successes are cached. Caching an error would turn a transient outage into a
@@ -1033,6 +1033,14 @@ def _gene_expression(args) -> str:
     unit are both in the view, because a bare gene name can match several assemblies and
     studies report in different units."""
     constraints = [("ExpressionValue.feature", "LOOKUP", (args.get("gene") or "").strip())]
+    # The feature's primaryIdentifier names its assembly and annotation
+    # (<abbrev>.<strain>.gnmN.annN.<name>), so one copy of a bare name is picked by those
+    # tokens, as the other aspects pick it by Gene.assemblyVersion.
+    for key in ("assembly", "annotation"):
+        token = (args.get(key) or "").strip().strip(".")
+        if token:
+            constraints.append(("ExpressionValue.feature.primaryIdentifier", "CONTAINS",
+                                f".{token}."))
     if (args.get("source") or "").strip():
         constraints.append(("ExpressionValue.sample.source.primaryIdentifier", "=",
                             args["source"].strip()))
@@ -1045,6 +1053,23 @@ def _gene_expression(args) -> str:
          "ExpressionValue.sample.source.unit", "ExpressionValue.value"],
         constraints, sort="ExpressionValue.value desc", assembly_col=None,
         footer=_expression_footer, on_empty=_explain_empty(args, "expression values"))
+
+
+_GENE_ASPECTS = {"families": _gene_families, "ontology": _gene_ontology,
+                 "proteins": _gene_proteins, "expression": _gene_expression}
+
+
+def _mine_gene(args) -> str:
+    """One gene's records of one kind (`about`), from every mine that covers it: four
+    views over the same lookup, so one tool, with the shared notes said once."""
+    about = (args.get("about") or "").strip().lower()
+    handler = _GENE_ASPECTS.get(about)
+    if handler is None:
+        return ("error: 'about' must be one of " + ", ".join(_GENE_ASPECTS)
+                + f" (got {args.get('about')!r}).")
+    if about != "expression" and (args.get("source") or "").strip():
+        return "error: 'source' (one expression study) applies only to about='expression'."
+    return handler(args)
 
 
 def _abbrev_for_taxon(ctl, taxon: str) -> str:
@@ -1676,7 +1701,7 @@ def _gene_family_members(args) -> str:
     if not family:
         if not gene:
             return ("error: provide 'gene' (a gene ID, bare or fully qualified) or 'family' "
-                    "(a legume.fam3 or legfed_v1_0 id, as mine_gene_families prints it).")
+                    "(a legume.fam3 or legfed_v1_0 id, as mine_gene with about='families' prints it).")
         candidates = [MINE] + [
             m for m in [_genus_mine(_gene_genus(gene), "Gene")] if m and m != MINE]
         by_family, looked = {}, []
@@ -2154,7 +2179,7 @@ def _marker_chromosomes(args, markers):
 
 
 def _linkage_group_placement(args):
-    """Footer for mine_trait_qtls: each linkage group placed on chromosomes by its QTLs'
+    """Footer for mine_trait's QTLs: each linkage group placed on chromosomes by its QTLs'
     markers. Column 6 is QTL.linkageGroup.primaryIdentifier (map:group) and column 7
     QTL.markerNames ('a|b'), fixed by the view below."""
     def footer(rows):
@@ -2281,6 +2306,36 @@ def _trait_gwas(args) -> str:
         on_empty=_trait_miss("GWASResult", "GWAS associations", "associations"))
 
 
+_TRAIT_KINDS = {"qtl": ("QTLs", _trait_qtls), "gwas": ("GWAS", _trait_gwas)}
+
+
+def _mine_trait(args) -> str:
+    """A trait's QTLs and GWAS associations, both by default: a question about a trait's
+    genetics usually wants both, and the two queries share their arguments, their
+    genus-mine routing and their trait-name fallback. Each section pages on its own, so
+    with both shown a continuation names its kind."""
+    kind = (args.get("kind") or "").strip().lower()
+    if kind and kind not in _TRAIT_KINDS:
+        return f"error: 'kind' must be 'qtl' or 'gwas', or omitted for both (got {kind!r})."
+    if kind:
+        return _TRAIT_KINDS[kind][1](args)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outs = list(pool.map(lambda k: _TRAIT_KINDS[k][1](args), _TRAIT_KINDS))
+    errors = [o for o in outs if o.startswith("error")]
+    if len(errors) == len(outs):
+        # The same argument problem (no taxon, no genus mine) fails both alike.
+        return errors[0] if len(set(errors)) == 1 else "\n\n".join(errors)
+    sections = []
+    for (k, (label, _fn)), out in zip(_TRAIT_KINDS.items(), outs):
+        out = out.replace("continue with offset=", f"continue with kind='{k}', offset=")
+        if out.startswith("error"):
+            out = f"{label} could not be read (the other section stands): " + out[len("error: "):]
+        sections.append(out)
+    # A failed section goes last, so the reply does not open as an error.
+    sections.sort(key=lambda text: " could not be read " in text[:60])
+    return "\n\n".join(sections)
+
+
 def _marker_position(args) -> str:
     """Marker -> physical position on every assembly that carries it.
 
@@ -2375,13 +2430,12 @@ _GENUS_ONLY_NOTE = (
 # (after the first sentence, at the end) for each tool; the default is a per-gene tool.
 _GENE_NOTES = ((_TAXON_NOTE,), (_PER_GENE_NOTE,))
 _DESCRIPTION_NOTES = {
-    "mine_trait_qtls": ((), (_GENUS_ONLY_NOTE,)),
-    "mine_trait_gwas": ((), (_GENUS_ONLY_NOTE,)),
+    "mine_trait": ((), (_GENUS_ONLY_NOTE,)),
     "mine_marker_position": ((), (_GENUS_ONLY_NOTE,)),
     "mine_search": ((_TAXON_NOTE,), (_BREEDING_NOTE, _ID_SPELLING_NOTE)),
     "mine_gene_search": ((_TAXON_NOTE,), (_ID_SPELLING_NOTE,)),
     "mine_gene_symbol": ((_TAXON_NOTE,), (_SYMBOL_NOTE, _ID_SPELLING_NOTE)),
-    "mine_gene_expression": ((_TAXON_NOTE,), (_PER_GENE_NOTE, _EXPRESSION_NOTE)),
+    "mine_gene": ((_TAXON_NOTE,), (_PER_GENE_NOTE, _EXPRESSION_NOTE)),
 }
 
 
@@ -2410,29 +2464,26 @@ def _mk(name, description, props, sync_fn, required=("gene",)):
 def mine_tools() -> list:
     """Read-only, per-question tools over a LIS InterMine instance."""
     return [
-        _mk("mine_gene_proteins",
-            "A gene's protein records: identifier, length (aa), molecular weight. For "
-            "the sequence itself, use lis_gene's fasta_fetch call.",
-            {**_GENE_ARG, **_ASSEMBLY_ARGS}, _gene_proteins),
-        _mk("mine_gene_families",
-            "A gene's family assignments (legume.fam3, legfed_v1_0), with family size "
-            "and description. Families hold paralogs: membership is homology, not "
-            "orthology.",
-            {**_GENE_ARG, **_ASSEMBLY_ARGS}, _gene_families),
-        _mk("mine_gene_ontology",
-            "A gene's ontology annotations (GO and others): term ID, name, ontology.",
-            {**_GENE_ARG, **_ASSEMBLY_ARGS}, _gene_ontology),
-        _mk("mine_gene_expression",
-            "A gene's expression values across samples, highest first: sample, its "
-            "description, the study, and that study's unit. Each study carries one "
-            "unit, set by how LIS processed it, which can differ from the original "
-            "paper: compare values only within one study ('source' restricts to one). "
-            "Capped, with the total.",
+        _mk("mine_gene",
+            "One gene's mine records, by about: 'families' (legume.fam3 and legfed_v1_0 "
+            "assignments, with family size and description), 'ontology' (GO and other "
+            "terms: ID, name, ontology), 'proteins' (identifier, length in aa, molecular "
+            "weight) or 'expression' (values across samples, highest first, with sample, "
+            "study and the study's unit). Families hold paralogs: membership is homology, "
+            "not orthology. Each expression study carries one unit, set by how LIS "
+            "processed it, which can differ from the paper: compare values only within one "
+            "study ('source' restricts to one). For a protein's sequence, use lis_gene's "
+            "read_region call.",
             {**_GENE_ARG,
+             "about": {"type": "string",
+                       "enum": ["families", "ontology", "proteins", "expression"],
+                       "description": "Which records: families, ontology, proteins or "
+                                      "expression."},
+             **_ASSEMBLY_ARGS,
              "source": {"type": "string",
-                        "description": "Restrict to one expression study (the source "
-                                       "identifier shown in a previous result)."}},
-            _gene_expression),
+                        "description": "With about='expression': one expression study "
+                                       "(the source identifier a previous result shows)."}},
+            _mine_gene, required=("gene", "about")),
         _mk("mine_gene_symbol",
             "A legume gene name (symbol, locus name, synonym) to its gene IDs; the other "
             "gene "
@@ -2462,7 +2513,7 @@ def mine_tools() -> list:
             {"gene": {"type": "string", "description": "Gene ID, bare or fully qualified."},
              "family": {"type": "string",
                         "description": "Gene family identifier (legume.fam3 or legfed_v1_0), as "
-                                       "mine_gene_families prints it. "
+                                       "mine_gene about='families' prints it. "
                                        "Skips the gene->family step."},
              **_MINE_ARGS,
              **_PAGE_ARGS,
@@ -2513,26 +2564,21 @@ def mine_tools() -> list:
                                          "'Protein', 'GeneFamily', 'QTL'."},
              **_PAGE_ARGS},
             _keyword_search, required=("query",)),
-        _mk("mine_trait_qtls",
-            "QTLs mapped for a legume trait (yield, seed protein, flowering…): QTL, "
-            "linkage group, LOD, marker R2, study, with "
-            "each linkage group placed on chromosomes by its markers. A trait that "
+        _mk("mine_trait",
+            "A legume trait's genetics (yield, seed protein, flowering…): its QTLs (QTL, "
+            "linkage group, LOD, marker R2, study, with each linkage group placed on "
+            "chromosomes by its markers) and its GWAS associations (marker, p-value, "
+            "study; most significant first), both unless kind picks one. GWAS study ids "
+            "match Data Store gwas collections, which lis_files reads. A trait that "
             "matches nothing lists the mine's trait names that share a word with it, "
             "and the most common ones.",
             {"trait": {"type": "string",
                        "description": "Trait name or part of one, matched as a "
                                       "substring of the mine's trait names; a miss "
                                       "lists them."},
-             **_TAXON_ARG}, _trait_qtls, required=("trait",)),
-        _mk("mine_trait_gwas",
-            "GWAS associations for a trait, most significant first: marker, p-value, "
-            "study. Study ids match Data Store gwas collections, which lis_files "
-            "reads. A trait that matches nothing lists the mine's trait names that "
-            "share a word with it, and the most common ones.",
-            {"trait": {"type": "string",
-                       "description": "Trait name or part of one, matched as a "
-                                      "substring; a miss lists the mine's trait names."},
-             **_TAXON_ARG}, _trait_gwas, required=("trait",)),
+             "kind": {"type": "string", "enum": ["qtl", "gwas"],
+                      "description": "Only QTLs or only GWAS associations; default both."},
+             **_TAXON_ARG}, _mine_trait, required=("trait",)),
         _mk("mine_marker_position",
             "A marker's physical position on each assembly that carries it; positions "
             "differ between assemblies.",

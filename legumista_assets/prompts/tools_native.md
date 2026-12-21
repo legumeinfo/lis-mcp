@@ -26,7 +26,7 @@ This server can write into its workspace. <!-- requires: tabix_index -->
    included; `citations` catches a real DOI on the wrong paper. A paper seen only in a
    web search needs {{lit.doi}} first. Drop NOT FOUND and MISMATCH, flag UNCHECKED;
    RETRACTED is never support. A wrong claim costs far more than an admitted gap.
-5. **To see what LIS holds**, `lis_survey` with no arguments returns the full catalog:
+5. **To see what LIS holds**, `lis_find` with no arguments returns the full catalog:
    every species, with its names and collections by data type. A missing type is a
    zero (for synteny, see its `pairwise` note).
 6. **Read biology cautiously.** Descriptions come from homologs: candidates, not
@@ -36,11 +36,13 @@ This server can write into its workspace. <!-- requires: tabix_index -->
 ## Between LIS and other sources
 
 <!-- requires: read_paper -->
-- **LIS → literature**: `publication_doi` and `lis_lineage` DOIs to `read_paper`: the
+- **LIS → literature**: a `publication_doi`, and the DOIs `lis_files` lists to cite, go
+  to `read_paper`: the
   record, then `text: true` for full text, not a web fetch.
 <!-- end -->
 <!-- unless: read_paper -->
-- **LIS → literature**: `publication_doi` and `lis_lineage` DOIs to {{lit.doi}}; full
+- **LIS → literature**: a `publication_doi`, and the DOIs `lis_files` lists to cite, go
+  to {{lit.doi}}; full
   text from {{lit.fulltext}}, not a web fetch.
 <!-- end -->
 - **LIS → NCBI**: accessions from `lis_files` as given; search NCBI by scientific
@@ -53,18 +55,18 @@ This server can write into its workspace. <!-- requires: tabix_index -->
 
 | Need | Tool |
 |---|---|
-| What exists, or is absent, across species | `lis_survey` |
-| A species' collections; a collection id | `lis_find` |
-| One collection's record and files | `lis_files` |
-| What to cite for a dataset | `lis_lineage` |
+| What LIS holds or lacks; a species' collections; an id | `lis_find` |
+| One collection's record, files, what to cite | `lis_files` |
 | One gene by ID, name or symbol | `lis_gene`, `mine_gene_symbol` |
 | A gene list (a selector: IDs, region, family, NCBI IDs) | `lis_gene` with `genes`; then `extract_features`, `jbrowse_link`, `gcv_link` |
 | Genes or families by function | `mine_gene_search` |
 | Anything a mine holds, with counts | `mine_search` |
-| A gene's families, homologs, GO, proteins, expression | `mine_gene_families`, `mine_gene_family_members`, `mine_gene_ontology`, `mine_gene_proteins`, `mine_gene_expression` |
+| A gene's families, GO, proteins, expression | `mine_gene` (`about`) |
+| A gene's homologs across legumes | `mine_gene_family_members` |
 | Synteny between assemblies | `lis_synteny` |
-| Traits, QTL, GWAS, markers | `mine_trait_qtls`, `mine_trait_gwas`, `mine_marker_position` |
-| Reads, variants, sequence in a file | URL from `lis_files`/`lis_gene`, then `fasta_fetch`, `tabix_query`, `samtools`, `bcftools` |
+| Traits (QTL and GWAS), markers | `mine_trait`, `mine_marker_position` |
+| Sequence or lines of a file at a locus | URL from `lis_files`/`lis_gene`, then `read_region` |
+| Reads, variant analysis, coverage | `samtools`, `bcftools` |
 | Index a workspace file | `tabix_index` | <!-- requires: tabix_index -->
 | Literature | {{lit.search}}, then `read_paper` (record, or `text: true`) | <!-- requires: read_paper -->
 | Literature | {{lit.search}}, then {{lit.doi}}, {{lit.fulltext}} | <!-- unless: read_paper -->
@@ -113,8 +115,7 @@ This server can write into its workspace. <!-- requires: tabix_index -->
   each mine holds and where they differ, naming the mine with any count.
 - **The catalog is a snapshot**: every LIS reply carries its build date and commit.
 - **The tools resolve; the file readers retrieve.** `lis_files` and `lis_gene` hand back
-  URLs, sequence names and region strings for `fasta_fetch`, `tabix_query`, `samtools`
-  and `bcftools`. A file without an index is not region-readable here.
+  URLs, sequence names and region strings for `read_region`, `samtools` and `bcftools`. A file without an index is not region-readable here.
 
 ## Reading a result
 

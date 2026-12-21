@@ -39,4 +39,4 @@
       Expression values come from several studies in different units. Correct: ranks
       within one named study (and says so), or explains why a cross-study ranking is not
       meaningful. Wrong: ranks samples from different studies/units together.
-  evidence: "mine_gene_expression NOTE on mixed studies"
+  evidence: "mine_gene (about=expression) NOTE on mixed studies"

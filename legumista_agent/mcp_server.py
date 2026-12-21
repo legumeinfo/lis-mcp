@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """FastMCP server — legumista's entire product surface.
 
-Serves the LIS Data Store catalog (lis_find/lis_files/lis_gene/lis_synteny, lis_survey/
-lis_lineage), InterMine queries against the LIS mines, scholarly search and read_paper,
-NCBI datasets + EDirect, and the pysam genomics suite, so any MCP-speaking client (Claude
+Serves the LIS Data Store catalog (lis_find/lis_files/lis_gene/lis_synteny), InterMine
+queries against the LIS mines, scholarly search and read_paper, NCBI datasets + EDirect, and the pysam genomics suite, so any MCP-speaking client (Claude
 Desktop, Claude Code, an IDE, another agent) can drive them. There is no general web
 search or URL fetch: clients bring their own. Which tools are served is a toolset,
 `public` or `full` (see `toolsets`), and the instructions are rendered to match.
@@ -76,7 +75,6 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
     does. Raises ValueError for an unknown toolset."""
     from . import toolsets
     from .tools_browser import browser_tools
-    from .tools_catalog import catalog_tools
     from .tools_extract import extract_tools
     from .tools_lis import lis_tools
     from .tools_mine import mine_tools
@@ -89,7 +87,7 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
         raise ValueError(f"unknown toolset {toolset!r}")
     allow_write = toolsets.writes(toolset)
     return toolsets.select(
-        native_tools() + lis_tools() + mine_tools() + catalog_tools()
+        native_tools() + lis_tools() + mine_tools()
         + bio_tools(allow_write=allow_write) + extract_tools(allow_write=allow_write)
         + browser_tools() + report_tools(allow_report=allow_report) + verify_tools(),
         toolset)
@@ -131,7 +129,7 @@ def build_server(name: str = "legumista", *, toolset: str = "full",
     # and its counts per type, so exploratory questions cost no call and absence is
     # visible. It comes last, so a client that cuts the instructions short (Claude Code at
     # 4,096 characters unless CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH raises it) loses only
-    # the map. The public toolset omits it: `lis_survey` with no arguments returns the same
+    # the map. The public toolset omits it: `lis_find` with no arguments returns the same
     # map in one call, in every client. Omitted without a catalog, so the instructions
     # never advertise knowledge the server does not have.
     from .tools_catalog import catalog_map

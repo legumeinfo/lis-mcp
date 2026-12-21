@@ -123,7 +123,7 @@ def test_essentials_come_before_a_client_would_cut_them(config):
     head = text[:essentials_end]
     # Each of these guards a failure the instructions exist to prevent, and Claude Code
     # passes only the first 4,096 characters: none may drift past the cut.
-    for must in ("LIS first", "verify_ids", "error:", "lis_survey", "publication_doi",
+    for must in ("LIS first", "verify_ids", "error:", "lis_find", "publication_doi",
                  "## Where to start",
                  "taxon",                                   # else only legumemine answers
                  "where they differ",                       # report each mine
@@ -150,11 +150,11 @@ def test_mine_descriptions_ask_for_taxon_early():
     apply, and each merged tool says it once."""
     for name, text in _served_descriptions(("public", False)).items():
         if name.startswith("mine_") and name not in (
-                "mine_trait_qtls", "mine_trait_gwas", "mine_marker_position"):
+                "mine_trait", "mine_marker_position"):
             assert text.count("Give taxon for one species or genus") == 1, name
             assert text.index("Give taxon") < 400, f"{name}: taxon note comes late"
         if "lupinusmine" in text:
-            assert name == "mine_gene_expression", f"{name}: expression coverage"
+            assert name == "mine_gene", f"{name}: expression coverage"
 
 
 def _served_descriptions(config) -> dict:
@@ -212,7 +212,7 @@ def test_without_the_outside_tools_the_instructions_point_to_other_connectors():
     from legumista_agent.toolsets import render
     lis_only = {n for n in _served("public", False)
                 if n.startswith(("lis_", "mine_")) or n in (
-                    "verify_ids", "samtools", "bcftools", "fasta_fetch", "tabix_query",
+                    "verify_ids", "samtools", "bcftools", "read_region",
                     "extract_features", "jbrowse_link", "gcv_link")}
     text = render(_template(), lis_only)
     assert "another connector's DOI lookup" in text

@@ -30,7 +30,7 @@
       "environmentVariables": [
         {
           "name": "LEGUMISTA_CONTACT_EMAIL",
-          "description": "Your address, sent as the mailto to OpenAlex, Crossref and Unpaywall so requests use their polite pools, and to NCBI as EDirect's contact address. Recommended: paper_search, read_paper, lis_lineage and verify_ids all query Crossref.",
+          "description": "Your address, sent as the mailto to OpenAlex, Crossref and Unpaywall so requests use their polite pools, and to NCBI as EDirect's contact address. Recommended: paper_search, read_paper and verify_ids all query Crossref.",
           "isRequired": false,
           "isSecret": false
         },

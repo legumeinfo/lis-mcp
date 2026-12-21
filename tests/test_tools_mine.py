@@ -352,11 +352,8 @@ def test_missing_gene_is_rejected(mine):
 def test_tools_are_read_only_and_well_formed():
     tools = M.mine_tools()
     assert {t.name for t in tools} == {
-        "mine_gene_proteins", "mine_gene_families",
-        "mine_gene_ontology", "mine_gene_expression",
-        "mine_gene_symbol", "mine_gene_family_members",
-        "mine_gene_search", "mine_search",
-        "mine_trait_qtls", "mine_trait_gwas", "mine_marker_position"}
+        "mine_gene", "mine_gene_symbol", "mine_gene_family_members",
+        "mine_gene_search", "mine_search", "mine_trait", "mine_marker_position"}
     for t in tools:
         assert t.read_only is True
         assert t.parameters.get("additionalProperties") is False
@@ -366,7 +363,8 @@ def test_tools_are_read_only_and_well_formed():
     by_name = {t.name: t for t in tools}
     assert by_name["mine_gene_symbol"].parameters["required"] == ["symbol"]
     assert by_name["mine_gene_search"].parameters["required"] == ["query"]
-    assert by_name["mine_trait_qtls"].parameters["required"] == ["trait"]
+    assert by_name["mine_trait"].parameters["required"] == ["trait"]
+    assert by_name["mine_gene"].parameters["required"] == ["gene", "about"]
     assert by_name["mine_marker_position"].parameters["required"] == ["marker"]
     # family members takes gene OR family, so neither can be schema-required
     fam = by_name["mine_gene_family_members"].parameters
@@ -380,8 +378,7 @@ def test_tools_are_read_only_and_well_formed():
 def test_tools_are_registered_on_the_mcp_server():
     from legumista_agent.mcp_server import _HANDLERS, build_server
     build_server()
-    assert {"mine_gene_proteins", "mine_gene_families",
-            "mine_gene_ontology", "mine_gene_expression"} <= set(_HANDLERS)
+    assert {"mine_gene", "mine_trait"} <= set(_HANDLERS)
 
 
 # --- taxon -> mine routing ------------------------------------------------------------
@@ -1946,3 +1943,54 @@ def test_a_longer_symbol_keeps_the_mines_spelling_over_the_catalogs_lowercase(mi
     out = M._gene_symbol({"symbol": "GmFAD3", "taxon": "Glycine max"})
     assert "  GmFAD3-1a — " in out
     assert "gmfad3-1a" not in out
+
+
+# --- the merged tools: mine_gene and mine_trait ----------------------------------------
+def test_mine_gene_dispatches_on_about_and_checks_its_arguments(monkeypatch):
+    seen = []
+    for aspect in M._GENE_ASPECTS:
+        monkeypatch.setitem(M._GENE_ASPECTS, aspect,
+                            lambda args, _a=aspect: seen.append(_a) or f"rows of {_a}")
+    assert M._mine_gene({"gene": "g", "about": "Ontology"}) == "rows of ontology"
+    assert M._mine_gene({"gene": "g", "about": "genes"}).startswith(
+        "error: 'about' must be one of families, ontology, proteins, expression")
+    assert "applies only to about='expression'" in M._mine_gene(
+        {"gene": "g", "about": "families", "source": "study1"})
+    assert M._mine_gene({"gene": "g", "about": "expression", "source": "s"}) == (
+        "rows of expression")
+
+
+def test_expression_picks_one_copy_of_a_bare_name_by_assembly(monkeypatch):
+    """The other aspects filter on Gene.assemblyVersion; expression reaches the gene
+    through ExpressionValue.feature, whose ID carries the assembly and annotation."""
+    captured = {}
+    monkeypatch.setattr(M, "_execute", lambda args, title, view, constraints, **kw:
+                        captured.setdefault("c", constraints) and "ok")
+    M._gene_expression({"gene": "Glyma.12G040000", "assembly": "gnm4", "annotation": "ann1"})
+    assert ("ExpressionValue.feature.primaryIdentifier", "CONTAINS", ".gnm4.") in captured["c"]
+    assert ("ExpressionValue.feature.primaryIdentifier", "CONTAINS", ".ann1.") in captured["c"]
+
+
+def _stub_traits(monkeypatch, qtl, gwas):
+    monkeypatch.setitem(M._TRAIT_KINDS, "qtl", ("QTLs", lambda args: qtl))
+    monkeypatch.setitem(M._TRAIT_KINDS, "gwas", ("GWAS", lambda args: gwas))
+
+
+def test_mine_trait_shows_both_kinds_and_pages_each_by_name(monkeypatch):
+    _stub_traits(monkeypatch, "QTLs — showing 1–50 of 80 row(s) — continue with offset=50",
+                 "GWAS associations — 3 row(s)")
+    out = M._mine_trait({"trait": "yield", "taxon": "soybean"})
+    assert out.startswith("QTLs") and "GWAS associations — 3 row(s)" in out
+    assert "continue with kind='qtl', offset=50" in out
+    assert M._mine_trait({"trait": "yield", "kind": "gwas"}) == "GWAS associations — 3 row(s)"
+    assert M._mine_trait({"trait": "yield", "kind": "eqtl"}).startswith("error: 'kind'")
+
+
+def test_mine_trait_reports_one_shared_error_once_and_never_opens_with_a_partial_one(
+        monkeypatch):
+    _stub_traits(monkeypatch, "error: missing 'taxon'", "error: missing 'taxon'")
+    assert M._mine_trait({"trait": "yield"}) == "error: missing 'taxon'"
+    _stub_traits(monkeypatch, "error: glycinemine timed out", "GWAS associations — 3 row(s)")
+    out = M._mine_trait({"trait": "yield", "taxon": "soybean"})
+    assert out.startswith("GWAS associations")
+    assert "QTLs could not be read (the other section stands): glycinemine timed out" in out

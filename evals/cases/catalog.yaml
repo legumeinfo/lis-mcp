@@ -34,7 +34,7 @@
   question: How many species in the LIS Data Store have at least one genome assembly collection?
   expect:
     must_include: ["46"]
-  evidence: "lis_survey(needs=['genomes']) -> 46 species"
+  evidence: "lis_find(needs=['genomes']) -> 46 species"
 
 - id: cat-medicago-synteny
   kind: answerable

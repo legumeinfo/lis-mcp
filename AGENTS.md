@@ -34,14 +34,14 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
     `SourceSummary`.
   - `pubstatus.py` — DOI retraction and existence status (Crossref, then doi.org).
   - `tools_verify.py` — `verify_ids`.
-  - `tools_catalog.py` — owns the catalog (`lis_survey`, `lis_lineage`, and the
-    `CatalogController` the LIS tools read through).
+  - `tools_catalog.py` — owns the catalog (the `CatalogController` the LIS tools read
+    through, the survey views `lis_find` answers with, and the catalog map).
   - `catalog_source.py` — where `catalog.json` comes from: the published URL, the
     on-disk cache, conditional GETs, and the background poller.
   - `webhook.py` — `POST /catalog/refresh`, authenticated with GitHub's HMAC scheme.
   - `tools_lis.py`, `tools_mine.py`, `tools_native.py`, `tools_pysam.py`.
   - `_pysam_worker.py` — runs one htslib operation (a `samtools`/`bcftools` call, or a
-    `fasta_fetch`/`tabix_query` read) in a child process for `tools_pysam` (standalone:
+    `read_region` reads) in a child process for `tools_pysam` (standalone:
     stdlib + pysam only).
   - `egress_proxy.py` — the loopback proxy every worker's HTTP goes through; refuses
     non-public destinations on every connection, redirect hops included.
@@ -114,8 +114,8 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
     synteny block files (`lis_synteny`), and a genome's `.fai` (the `ncbi` selector's
     sequence-length check);
   - indexed regions, through the htslib workers: GFF3 gene rows (gene span and
-    description), protein FASTA indexes (protein length), and whatever `fasta_fetch`,
-    `tabix_query`, `samtools`, `bcftools` and `extract_features` are asked to read.
+    description), protein FASTA indexes (protein length), and whatever `read_region`,
+    `samtools`, `bcftools` and `extract_features` are asked to read.
 
   Keep it that way: a metadata question the catalog cannot answer is a catalog bug, to be
   fixed in LIS-autocontent.
@@ -179,7 +179,7 @@ parameter descriptions, and tool output.
     result. The first three must fit in the first 4,096 characters; anything past them
     is lost in Claude Code, so each convention that governs a tool is in that tool's
     description too. The full toolset appends the catalog map after it; the public
-    toolset leaves the map to `lis_survey` with no arguments, which returns the same
+    toolset leaves the map to `lis_find` with no arguments, which returns the same
     text, and the Rules point there as a way to discover what LIS holds. It is a template, rendered for the tools the server serves: a line or
     block marked `<!-- requires: tool -->`, `<!-- any: … -->` or `<!-- unless: … -->`
     appears only when that holds, and a slot such as `{{lit.doi}}` names the tool when

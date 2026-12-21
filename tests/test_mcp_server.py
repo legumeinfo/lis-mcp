@@ -22,7 +22,6 @@ def _field(obj, snake, camel):
 
 
 def _source_tools():
-    from legumista_agent.tools_catalog import catalog_tools
     from legumista_agent.tools_lis import lis_tools
     from legumista_agent.tools_mine import mine_tools
     from legumista_agent.tools_native import native_tools
@@ -32,7 +31,7 @@ def _source_tools():
     from legumista_agent.tools_extract import extract_tools
     return {t.name: t
             for t in (native_tools() + lis_tools()
-                      + mine_tools() + catalog_tools() + bio_tools() + extract_tools()
+                      + mine_tools() + bio_tools() + extract_tools()
                       + browser_tools() + verify_tools())}
 
 
@@ -182,13 +181,12 @@ def test_every_tool_sets_all_three_hints_explicitly():
 def test_only_lis_only_tools_are_closed_world():
     """openWorldHint is false only where every request stays within LIS or the
     workspace. lis_gene, extract_features and the link tools are open: a gene selector
-    may ask NCBI. lis_lineage checks DOIs with Crossref."""
+    may ask NCBI."""
     a = _annotations(toolset="full")
     closed = {n for n, v in a.items()
               if _field(v, "open_world_hint", "openWorldHint") is False}
     mines = {n for n in a if n.startswith("mine_")}
-    assert closed == {"lis_find", "lis_files", "lis_synteny", "lis_survey",
-                      "tabix_index"} | mines
+    assert closed == {"lis_find", "lis_files", "lis_synteny", "tabix_index"} | mines
 
 
 def test_a_server_without_write_access_serves_only_tools_that_cannot_write(monkeypatch):

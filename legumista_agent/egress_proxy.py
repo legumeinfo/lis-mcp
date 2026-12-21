@@ -8,7 +8,7 @@ htslib does its own HTTP through libcurl, out of our reach:
 
 - **libcurl follows redirects** (hfile_libcurl.c sets CURLOPT_FOLLOWLOCATION), so a
   public URL can 302 to http://169.254.169.254/. A remote FASTA plus its own `.fai` then
-  turns the redirect target's response into the "sequence" fasta_fetch returns.
+  turns the redirect target's response into the "sequence" read_region returns.
 - **libcurl resolves the host itself**, after our check, so a DNS answer that changes in
   between (rebinding) lands on whatever address it names.
 

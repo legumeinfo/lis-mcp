@@ -3,7 +3,7 @@
 
 Turns a selection into sequence without the agent doing coordinate arithmetic. Strand,
 1-based versus 0-based coordinates and isoform choice are where hand-chained
-`fasta_fetch`/`tabix_query` calls fail quietly; here they are code with tests.
+`read_region` calls fail quietly; here they are code with tests.
 
 Where each feature comes from:
 
@@ -464,8 +464,8 @@ def _write_files(summary, fasta, records, feature):
         return fail(f"could not write {base}.fa: {e}")
     return ("\n".join(summary) + f"\nwrote {len(records)} record(s) to {base}.fa and their "
             f"coordinates to {base}.bed (0-based starts) in the workspace.\n"
-            f"Read them with fasta_fetch / tabix_query, or "
-            f"samtools(args=['faidx', '{base}.fa']) to index the FASTA.")
+            f"Index the FASTA with samtools(args=['faidx', '{base}.fa']) for read_region; "
+            f"the BED needs tabix_index first.")
 
 
 def extract_tools(allow_write: bool = False) -> list:

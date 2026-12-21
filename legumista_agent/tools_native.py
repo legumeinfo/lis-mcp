@@ -551,7 +551,10 @@ def _exec(argv: list, stdin: bytes = None, timeout: int = 90) -> subprocess.Comp
     try:
         out, err = p.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass        # the whole group exited between the timeout and the kill
         p.communicate()
         raise
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
@@ -1071,7 +1074,7 @@ def native_tools() -> list:
             "citation count, retraction status from OpenAlex and Crossref) and whether "
             "an open-access PDF is listed. A DOI OpenAlex lacks is checked at Crossref "
             "and doi.org, so 'does not exist' and 'not indexed' stay distinct. Every "
-            "LIS publication_doi, and each DOI lis_lineage returns, can be looked up "
+            "LIS publication_doi, and each DOI lis_files lists to cite, can be looked up "
             "here. With text: true (or a PDF url), the open-access full text, labelled "
             "by page (cite passages as p. N), up to 30 pages; a capped read names the "
             "start_page to continue from. With pattern (a regex), only matching lines, "

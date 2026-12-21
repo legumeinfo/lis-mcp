@@ -109,15 +109,43 @@ def test_unknown_subcommand(fixtures):
 
 
 # --- read-only helpers ----------------------------------------------------------------
-def test_fasta_fetch(fixtures):
-    out = P._fasta_fetch({"path": "genome.fa", "region": "chr1:1-20"})
+def _read(**kw):
+    return P._read_region(kw)
+
+
+def test_read_region_gives_sequence_from_a_fasta(fixtures):
+    out = _read(path="genome.fa", region="chr1:1-20")
     assert "ACGTACGTACACGTACGTAC" in out and "1-20 (20 bp" in out
 
 
-def test_tabix_query(fixtures):
-    assert "1 contig(s)" in P._tabix_query({"path": "ann.gff3.gz"})
-    out = P._tabix_query({"path": "ann.gff3.gz", "region": "chr1:1-40"})
+def test_read_region_gives_lines_from_a_tabix_file(fixtures):
+    out = _read(path="ann.gff3.gz", region="chr1:1-40")
     assert "ID=gene1" in out and "ID=exon1" in out
+    assert "1 record(s)" in _read(path="ann.gff3.gz", region="chr1:1-40", max_records=1)
+
+
+def test_read_region_without_a_region_lists_what_the_file_holds(fixtures):
+    """Either kind answers "what is in here?": a FASTA its sequences with lengths, a
+    tabix file its contigs, each saying what to pass next."""
+    fa = _read(path="genome.fa")
+    assert fa.startswith("FASTA genome.fa: ") and "chr1 (" in fa and " bp)" in fa
+    assert "pass a 'region'" in fa
+    tbx = _read(path="ann.gff3.gz")
+    assert "1 contig(s): chr1" in tbx and "pass a 'region'" in tbx
+
+
+def test_read_region_decides_the_reader_by_the_file(fixtures):
+    """The model names a file and a locus; a compressed FASTA is still a FASTA, and a
+    URL's query string does not hide its name."""
+    assert P._is_fasta("genome.fa") and P._is_fasta("x.protein_primary.faa.gz")
+    assert P._is_fasta("https://h/x.genome_main.fna.gz?x=1")
+    assert not P._is_fasta("ann.gff3.gz") and not P._is_fasta("SNPdata.vcf.gz")
+    assert not P._is_fasta("regions.bed.gz")
+
+
+def test_only_read_region_reads_at_a_locus():
+    names = {t.name for t in P.bio_tools(allow_write=False)}
+    assert "read_region" in names and not {"fasta_fetch", "tabix_query"} & names
 
 
 def test_a_csi_only_table_is_read(fixtures):
@@ -129,8 +157,8 @@ def test_a_csi_only_table_is_read(fixtures):
     pysam.tabix_compress(str(gff), str(gff) + ".gz", force=True)
     pysam.tabix_index(str(gff) + ".gz", preset="gff", csi=True, force=True)
     assert not (fixtures / "long.gff3.gz.tbi").exists()
-    assert "ID=gene9" in P._tabix_query({"path": "long.gff3.gz", "region": "chr1:1-100"})
-    assert "1 contig(s)" in P._tabix_query({"path": "long.gff3.gz"})
+    assert "ID=gene9" in _read(path="long.gff3.gz", region="chr1:1-100")
+    assert "1 contig(s)" in _read(path="long.gff3.gz")
 
 
 def test_tabix_index_is_served_only_with_write_access(fixtures):
@@ -351,7 +379,7 @@ def test_derived_file_can_be_indexed_and_queried(fixtures):
                            allow_write=True)
     assert "indexed" in P._tabix_index({"path": "derived.vcf", "preset": "vcf"},
                                        allow_write=True)
-    out = P._tabix_query({"path": "derived.vcf.gz", "region": "chr1:20-30"})
+    out = _read(path="derived.vcf.gz", region="chr1:20-30")
     assert "1 record(s)" in out and "chr1\t25" in out
 
 
@@ -400,8 +428,7 @@ def test_composite_index_local_path_is_refused(fixtures):
     assert "##idx##" in out and out.startswith("error")
     assert "##idx##" in _sam(["sort", "-o", "s.bam", "reads.sorted.bam##idx##/x.bai"],
                              allow_write=True)
-    assert "##idx##" in P._fasta_fetch({"path": "genome.fa##idx##/etc/x.fai",
-                                        "region": "chr1:1-5"})
+    assert "##idx##" in _read(path="genome.fa##idx##/etc/x.fai", region="chr1:1-5")
 
 
 # --- reads are an allowlist: anything else is a write ---------------------------------

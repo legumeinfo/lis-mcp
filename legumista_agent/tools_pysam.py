@@ -6,10 +6,9 @@ samtools and bcftools command suites as two general dispatcher tools (`samtools`
 `bcftools`), the same argv-list convention `tools_native.ncbi_datasets` uses for
 the NCBI CLIs. Between them they cover the bulk of everyday genomics work — view, sort,
 index, depth, coverage, flagstat, idxstats, stats, consensus, mpileup, call, norm, query,
-annotate, merge, markdup, faidx, … — so new capability is a new argv, not new code. Two
-guaranteed-read-only Python-API helpers (`fasta_fetch`, `tabix_query`) cover sequence
-extraction and arbitrary GFF/BED tabix queries ergonomically, and `tabix_index` builds an
-index (a write).
+annotate, merge, markdup, faidx, … — so new capability is a new argv, not new code. A
+guaranteed-read-only Python-API helper (`read_region`) reads any indexed FASTA or
+bgzip+tabix file at a locus, and `tabix_index` builds an index (a write).
 
 Read vs write, and the permission model:
 - The read-only helpers are always available.
@@ -55,6 +54,7 @@ import time
 import urllib.parse
 
 from . import egress_proxy
+from .results import count_phrase
 from .tool import Tool
 from . import toolsets
 from .tools_native import MAX_CHARS, BlockedURLError, _cap, _sandbox_path, _validate_url
@@ -821,7 +821,7 @@ def _run_worker(req: dict, max_file_bytes: int = 0) -> dict:
 def _worker_error(res: dict, what: str, target: str, *, tool: str = "", out_path=None,
                   limit: int = READ_FILE_BYTES, is_write: bool = False) -> str:
     """Turn a worker's error result into the tool's error text. `what` names the call
-    (`samtools view`, `fasta_fetch`); `tool` is the CLI, for errors the CLI reported."""
+    (`samtools view`, `read_region`); `tool` is the CLI, for errors the CLI reported."""
     kind, msg = res["error"], (res.get("message") or "").strip()
     if kind == "busy":
         return (f"error: all {WORKERS} genomics workers stayed busy for {TIMEOUT}s; "
@@ -921,28 +921,21 @@ def _dispatch(module_name: str, readset, allow_write: bool, args) -> str:
 
 
 # --- read-only Python-API helpers ----------------------------------------------------
-def _fasta_fetch(args) -> str:
-    pysam, err = _pysam()
-    if err:
-        return err
-    target, err = _resolve_source(args.get("path"))
-    if err:
-        return err
-    contig, start, end, rerr = _parse_region(args.get("region"))
-    if rerr:
-        return rerr
-    res = _run_worker({"op": "fasta", "path": target, "contig": contig, "start": start,
-                       "end": end, "max_seq": MAX_SEQ}, READ_FILE_BYTES)
-    if res.get("error"):
-        return _worker_error(res, "fasta_fetch", target)
-    seq, start, end, span = res["seq"], res["start"], res["end"], res["span"]
-    head = (f">{contig}:{start + 1}-{end} ({len(seq):,} bp"
-            + (f" of {span:,}; truncated to {MAX_SEQ:,}" if res["truncated"] else "") + ")\n")
-    wrapped = "\n".join(seq[i:i + 70] for i in range(0, len(seq), 70))
-    return _cap(head + (wrapped or "(empty — region outside the contig?)"))
+# FASTA files by name; everything else read_region opens with tabix (GFF, BED, VCF…).
+_FASTA_EXT = re.compile(r"\.(fa|fasta|fna|faa|ffn|frn|fas|mfa)(\.b?gz)?$", re.I)
 
 
-def _tabix_query(args) -> str:
+def _is_fasta(path: str) -> bool:
+    return bool(_FASTA_EXT.search(urllib.parse.urlsplit(path).path if _is_url(path)
+                                  else path))
+
+
+def _read_region(args) -> str:
+    """What an indexed file holds at a locus, whatever the file: a FASTA (by its .fai) gives
+    sequence, a bgzip+tabix file (GFF, BED, VCF…) gives its lines. The model asks for the
+    locus; the file decides the reader, so a wrong guess at the format cannot cost a
+    call. With no region, either kind lists what it holds: sequence names with lengths,
+    or indexed contigs."""
     pysam, err = _pysam()
     if err:
         return err
@@ -950,28 +943,63 @@ def _tabix_query(args) -> str:
     if err:
         return err
     region = (args.get("region") or "").strip()
+    if _is_fasta(target):
+        return _read_fasta(target, region)
+    return _read_tabix(target, region, args.get("max_records"))
+
+
+def _read_fasta(target, region) -> str:
+    name = os.path.basename(urllib.parse.urlsplit(target).path)
     if not region:
-        res = _run_worker({"op": "tabix", "path": target, "contig": None}, READ_FILE_BYTES)
+        res = _run_worker({"op": "names", "path": target, "limit": MAX_RECORDS},
+                          READ_FILE_BYTES)
         if res.get("error"):
-            return _worker_error(res, "tabix_query", target)
-        contigs = res["contigs"]
-        shown = ", ".join(contigs[:MAX_RECORDS]) + (
-            f" … (+{len(contigs) - MAX_RECORDS})" if len(contigs) > MAX_RECORDS else "")
-        return _cap(f"tabix {os.path.basename(target)}: {len(contigs)} contig(s): "
-                    f"{shown or '(none)'}\n(pass a 'region' to fetch feature lines)")
+            return _worker_error(res, "read_region", target)
+        names, total = res["names"], res["total"]
+        listed = ", ".join(f"{n} ({length:,} bp)" for n, length in names)
+        return _cap(f"FASTA {name}: {count_phrase(len(names), total, 'sequence(s)')}: "
+                    f"{listed or '(none)'}\n(pass a 'region': a sequence name, or "
+                    "'name:start-end')")
     contig, start, end, rerr = _parse_region(region)
     if rerr:
         return rerr
-    limit = min(int(args.get("max_records") or MAX_RECORDS), MAX_RECORDS)
+    res = _run_worker({"op": "fasta", "path": target, "contig": contig, "start": start,
+                       "end": end, "max_seq": MAX_SEQ}, READ_FILE_BYTES)
+    if res.get("error"):
+        return _worker_error(res, "read_region", target)
+    seq, start, end, span = res["seq"], res["start"], res["end"], res["span"]
+    head = (f">{contig}:{start + 1}-{end} ({len(seq):,} bp"
+            + (f" of {span:,}; truncated to {MAX_SEQ:,}" if res["truncated"] else "") + ")\n")
+    wrapped = "\n".join(seq[i:i + 70] for i in range(0, len(seq), 70))
+    return _cap(head + (wrapped or "(empty — region outside the contig?)"))
+
+
+def _read_tabix(target, region, max_records) -> str:
+    name = os.path.basename(urllib.parse.urlsplit(target).path)
+    if not region:
+        res = _run_worker({"op": "tabix", "path": target, "contig": None}, READ_FILE_BYTES)
+        if res.get("error"):
+            return _worker_error(res, "read_region", target)
+        contigs = res["contigs"]
+        shown = ", ".join(contigs[:MAX_RECORDS]) + (
+            f" … (+{len(contigs) - MAX_RECORDS})" if len(contigs) > MAX_RECORDS else "")
+        return _cap(f"tabix {name}: {len(contigs)} contig(s): "
+                    f"{shown or '(none)'}\n(pass a 'region' to fetch its lines)")
+    contig, start, end, rerr = _parse_region(region)
+    if rerr:
+        return rerr
+    limit = max(1, min(int(max_records or MAX_RECORDS), MAX_RECORDS))
     res = _run_worker({"op": "tabix", "path": target, "contig": contig, "start": start,
                        "end": end, "limit": limit}, READ_FILE_BYTES)
     if res.get("error"):
-        return _worker_error(res, "tabix_query", target)
+        return _worker_error(res, "read_region", target)
     rows = ["  " + line for line in res["rows"]]
     span = contig if start is None else f"{contig}:{start + 1}-{end}"
     if not rows:
-        return f"No records in {span} of {os.path.basename(target)}."
-    head = f"{len(rows)} record(s) in {span}" + ("  [capped]" if res["more"] else "") + ":\n"
+        return f"No records in {span} of {name}."
+    head = (f"{len(rows)} record(s) in {span}"
+            + (f"  [capped at {limit}: narrow the region, or raise max_records up to "
+               f"{MAX_RECORDS}]" if res["more"] else "") + ":\n")
     return _cap(head + "\n".join(rows))
 
 
@@ -1052,9 +1080,7 @@ def bio_tools(allow_write: bool = False) -> list:
              "'##idx##' paths are refused. Regions are 1-based, inclusive, the seqid as "
              "the file names it: LIS contigs are <abbrev>.<strain>.gnmN.<chromosome>, "
              "the chromosome as that assembly names it (Gm12, Chr01 or chr5). "
-             "Coordinates belong to one assembly: never compare them across assemblies. "
-             "If the reply says pysam is absent, the tool is unavailable on this server: "
-             "do not retry.")
+             "Coordinates belong to one assembly: never compare them across assemblies.")
     if allow_write:
         def writes_note(ops, binary):
             return ("Read subcommands always work, and this server also writes into its "
@@ -1071,7 +1097,9 @@ def bio_tools(allow_write: bool = False) -> list:
     tools = [
         _mk("samtools",
             "Any samtools subcommand on SAM/BAM/CRAM/FASTA, as an argv list; stdout "
-            "comes back. Read the header first, for contig and sample names: "
+            "comes back. For alignments and analysis (counts, coverage, depth, "
+            "pileup); a FASTA's sequence or a GFF/BED/VCF's lines at a locus come "
+            "simpler from read_region. Read the header first, for contig and sample names: "
             "['view','-H',<bam>]; then, for example, ['view','-c',<bam>,<region>] or "
             "['coverage','-r',<region>,<bam>]. " + files + " "
             + writes_note("sort, index, markdup",
@@ -1084,6 +1112,8 @@ def bio_tools(allow_write: bool = False) -> list:
             read_only=not allow_write, writes=_mk_writes(_SAM_READ), destructive=True),
         _mk("bcftools",
             "Any bcftools subcommand on VCF/BCF, as an argv list; stdout comes back. "
+            "For filtering, selected fields, samples, statistics and calling; a VCF's "
+            "plain lines at a locus come simpler from read_region. "
             "Read the header first, for contig and sample names: ['view','-h',<vcf>]; "
             "then, for example, ['query','-f','%CHROM\\t%POS\\t%REF\\t%ALT\\n','-r',"
             "<region>,<vcf>]. " + files + " "
@@ -1096,28 +1126,26 @@ def bio_tools(allow_write: bool = False) -> list:
              "required": ["args"]},
             lambda a: _dispatch("bcftools", _BCF_READ, allow_write, a),
             read_only=not allow_write, writes=_mk_writes(_BCF_READ), destructive=True),
-        _mk("fasta_fetch",
-            "A sequence, or part of one, from an indexed FASTA (a .fai beside it); "
-            f"read-only, at most {MAX_SEQ:,} bp per call. region may be a whole "
-            "sequence name, such as a protein's model name in an LIS protein or CDS "
-            "FASTA, which are indexed by model name. " + files,
-            {"type": "object", "properties": {**path, **region},
-             "required": ["path", "region"]}, _fasta_fetch),
-        _mk("tabix_query",
-            "Lines of a bgzip+tabix file (GFF, BED, VCF, …) over a region; with no "
-            "region, its indexed contigs. " + files,
+        _mk("read_region",
+            "What an indexed file holds at a locus: sequence from a FASTA (with a .fai "
+            f"beside it; at most {MAX_SEQ:,} bp per call), or the lines of a "
+            "bgzip+tabix file (GFF, BED, VCF, …; with a .tbi or .csi). The file decides "
+            "which. In an LIS protein or CDS FASTA the region can be a model name, "
+            "since those are indexed by it. With no region: the file's sequence names "
+            "with lengths, or its indexed contigs. " + files,
             {"type": "object",
              "properties": {**path, **region,
                             "max_records": {"type": "integer",
-                                            "description": f"Row cap (1–{MAX_RECORDS})."}},
-             "required": ["path"]}, _tabix_query),
+                                            "description": f"For GFF, BED, VCF…: row cap "
+                                                           f"(1–{MAX_RECORDS})."}},
+             "required": ["path"]}, _read_region),
     ]
     if not allow_write:
         return tools
     tools.append(
         _mk("tabix_index",
             "bgzip and tabix-index a workspace file so it becomes region-readable by "
-            "tabix_query, bcftools or samtools. Writes <file>.gz and <file>.gz.tbi beside "
+            "read_region, bcftools or samtools. Writes <file>.gz and <file>.gz.tbi beside "
             "it, replacing any existing pair; the original is kept.",
             {"type": "object",
              "properties": {"path": {"type": "string",

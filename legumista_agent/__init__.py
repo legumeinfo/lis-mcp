@@ -5,8 +5,8 @@
                     `writes(args)` classifier)
   mcp_server.py     the FastMCP bridge: assembles every family below and serves it
 
-  tools_catalog.py  the resident LIS catalog (lis_survey, lis_lineage) and the
-                    CatalogController the lis_* tools read through
+  tools_catalog.py  the resident LIS catalog: the CatalogController the lis_* tools
+                    read through, and the survey views lis_find answers with
   tools_lis.py      LIS Data Store discovery and gene lookup
   tools_mine.py     InterMine PathQueries against the LIS mines
   tools_native.py   literature (OpenAlex/Crossref/Europe PMC), NCBI CLIs
