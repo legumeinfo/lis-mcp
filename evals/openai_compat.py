@@ -65,6 +65,7 @@ def _to_openai(system, messages):
 
 class OpenAICompatClient:
     """`messages.create` over POST {base_url}/chat/completions."""
+    takes_temperature = True   # the judge asks for temperature 0 here
 
     def __init__(self, base_url, api_key="", extra_body=None, timeout=1800,
                  reset_slots=False):

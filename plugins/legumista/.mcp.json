@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "legumista": {
+      "type": "http",
+      "url": "https://mcp.legumeinfo.org"
+    }
+  }
+}

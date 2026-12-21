@@ -3,6 +3,12 @@
 The assistant decides which tools to call, so you never need to name one. This page
 says what each tool does, how to read what it reports, and where the data falls short.
 
+The hosted server at `https://mcp.legumeinfo.org` serves the public toolset: every tool
+on this page except `tabix_index` and `report_data_issue`, and none of them writes files.
+A server you run yourself serves the full toolset by default, which adds those two and
+lets the genomics tools write into its workspace. See
+[Toolsets](self-hosting.md#toolsets).
+
 ## How the tools work
 
 **The Data Store catalog.** The `lis_*` tools do not crawl
@@ -12,10 +18,11 @@ files are indexed, and the paper each collection comes from.
 [LIS-autocontent](https://github.com/legumeinfo/LIS-autocontent) builds it from the
 Data Store's metadata. Each reply gives the date of the catalog it used.
 
-**A summary for the assistant.** When an assistant connects, the server sends it a
-short summary of the catalog: every species, with its common name and how many
+**A summary of the catalog.** `lis_survey`, asked with no arguments, returns a summary
+of the whole catalog: every species, with its common name, its abbreviation and how many
 collections of each type it has. The assistant can then see what is missing, such as a
-species with no synteny data, without making a call that comes back empty.
+species with no synteny data, without making calls that come back empty. A server you
+run yourself (the full toolset) also sends this summary when an assistant connects.
 
 **Reading part of a remote file.** Many Data Store files come with an index (`.fai`,
 `.tbi`, `.csi` or `.bai`). With an index, the htslib tools can fetch one region of a
@@ -92,7 +99,7 @@ input, including those that matched nothing.
 ## Indexed files
 
 These tools run htslib, through pysam, on remote or local files. On the hosted server,
-and on any server started without `--allow-write`, they only read.
+and on any server serving the public toolset, they only read.
 
 | Tool | What it does |
 | --- | --- |
@@ -100,22 +107,16 @@ and on any server started without `--allow-write`, they only read.
 | `bcftools` | Runs a bcftools subcommand on VCF or BCF files. |
 | `fasta_fetch` | Fetches a subsequence from an indexed FASTA file. |
 | `tabix_query` | Fetches the rows in a region from a bgzipped, tabix-indexed file. With no region given, it lists the file's sequence names. |
-| `tabix_index` | Compresses and indexes a local file so that it can be queried by region. Needs `--allow-write`. |
+| `tabix_index` | Compresses and indexes a local file so that it can be queried by region. Full toolset only, with writes on. |
 
-## Literature, NCBI and the web
+## Literature and NCBI
 
 | Tool | What it does |
 | --- | --- |
-| `paper_search` | Searches OpenAlex, Crossref and Europe PMC at once, and flags retractions and preprints. |
-| `openalex_by_doi` | Fetches one paper by DOI: abstract, identifiers and retraction status. |
-| `europepmc_search` | Runs a Europe PMC query with field searches such as `ORGANISM:`. |
-| `read_paper` | Reads the open-access full text of a paper, by DOI or URL, page by page. |
-| `ncbi_assembly_status` | Says whether NCBI has a reference genome for a taxon, and how complete it is. |
-| `sra_runs` | Lists public sequencing runs, with platform and size. |
-| `ncbi_datasets` | Runs NCBI's `datasets` command for genome, gene and taxonomy data. |
-| `edirect` | Runs an Entrez search through NCBI's EDirect. |
-| `web_search` | Searches the web. |
-| `web_fetch` | Fetches a web page as plain text. |
+| `paper_search` | Searches OpenAlex, Crossref and Europe PMC (with PubMed, Agricola and preprint servers) at once, and flags retractions and preprints. A query in Europe PMC's field syntax, such as `SRC:AGR` for Agricola, searches Europe PMC alone. |
+| `read_paper` | One paper by DOI: abstract, identifiers, retraction status and whether an open-access PDF exists. With `text` it reads the full text page by page (or by PDF URL); with `pattern` it returns only matching lines. Every full-text read starts with the paper's retraction status. |
+| `ncbi_datasets` | Given a taxon, lists NCBI's public genome assemblies for it, most complete first. Given `args`, runs NCBI's `datasets` command (read-only) for gene, taxonomy and single-assembly detail. |
+| `ncbi_entrez` | Searches an Entrez database through NCBI's EDirect. SRA runs and NCBI Gene records come back as tables (the gene table includes aliases, which often name another annotation's locus); other databases return raw records. |
 
 ## Checking and reporting
 

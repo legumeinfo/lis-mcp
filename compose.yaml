@@ -59,7 +59,8 @@ services:
     # Everything else is read-only. The two writable paths are memory-backed and
     # size-capped, so no tool call can fill the host's disk: /tmp (the genomics workers'
     # captured output) and /work, the workspace. /work starts empty and is wiped on every
-    # restart — it is scratch space for --allow-write output, not storage.
+    # restart. Over HTTP the server serves the public toolset, which never writes, so /work
+    # stays empty unless LEGUMISTA_TOOLSET=full is set in .env.
     read_only: true
     tmpfs:
       - /tmp:size=512m,mode=1777

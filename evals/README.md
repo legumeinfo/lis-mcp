@@ -19,6 +19,11 @@ python -m evals.score --run runs/<date>.jsonl --baseline runs/<previous>.jsonl
 - `run.py` — drives the model against the in-process server and records every tool call,
   its `isError` flag, and token use. A judge call labels each answer's stance (asserts or
   abstains) and, for rubric cases, its verdict. Not run in CI.
+- `--client claude-code` presents the server as Claude Code does: instructions cut at
+  4,096 characters and every tool behind the API's tool search, so a run shows whether
+  the guidance that matters arrives before the cut and whether the model finds the right
+  tools. `--legumista-path` (with `--server-kwargs`) runs the same harness against another
+  checkout, such as a worktree of `main`, for a baseline.
 - `score.py` — grades a run and prints score, accuracy, precision, wrong rate, trap and
   outage handling, identifiers no tool returned, tool errors, and cost.
 

@@ -40,6 +40,15 @@ class Tool:
     # tool. When set, the gate treats a call as a write iff `writes(args)` is True, so one
     # tool can expose both read and write operations under a single schema.
     writes: Optional[WritesFn] = None
+    # MCP `openWorldHint`: True when the tool may reach services outside LIS and the
+    # server itself (NCBI, the scholarly APIs, arbitrary http(s) URLs, GitHub). False
+    # only for tools whose every request stays within the LIS Data Store, the LIS mines
+    # or the local workspace. True is the safe default, as in the MCP spec.
+    open_world: bool = True
+    # MCP `destructiveHint`, meaningful only when the tool can write: True when a write
+    # may overwrite or remove existing data rather than only add to it. A read-only tool
+    # is always advertised as non-destructive.
+    destructive: bool = False
 
     def to_openai(self) -> dict:
         """Render the OpenAI function-tool spec.

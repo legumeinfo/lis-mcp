@@ -2,9 +2,9 @@
 """Native, in-package research tools — so the pipeline needs no MCP servers.
 
 Everything here is implemented in Python against **keyless** public APIs (OpenAlex,
-Crossref, Europe PMC) plus local grep and keyless web search (DuckDuckGo via
-`ddgs`). Users can still plug in MCP servers (see .mcp.json) — those tools are added
-alongside these. Each tool returns a compact text result for the model, and blocking
+Crossref, Europe PMC, Unpaywall) and the NCBI CLIs. There is no general web search or
+URL fetch: the server reaches only these named services, and `read_paper` reads
+open-access PDFs itself. Each tool returns a compact text result for the model, and blocking
 work is offloaded with `asyncio.to_thread` so it never stalls the agent's event loop.
 """
 import asyncio
@@ -39,7 +39,7 @@ def _cap(text: str) -> str:
 
 
 # --- SSRF guard: only fetch public http(s) hosts, and re-check every redirect ---
-# Model-supplied URLs (web_fetch, read_paper, and the scholarly APIs)
+# Model-supplied URLs (read_paper, and the scholarly APIs)
 # must never be turned into requests against loopback, link-local (incl. the cloud
 # metadata endpoint 169.254.169.254), or private/RFC-1918 addresses. We resolve the
 # host up front and reject blocked targets, then follow redirects through a handler
@@ -246,31 +246,6 @@ def _clean_abstract(text: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
 
 
-# --- web search (DuckDuckGo, keyless) ---------------------------------------
-def _web_search(args) -> str:
-    query = args.get("query") or ""
-    if not query:
-        return "error: missing 'query'"
-    n = int(args.get("max_results") or 8)
-    try:
-        from ddgs import DDGS
-    except ModuleNotFoundError:
-        try:
-            from duckduckgo_search import DDGS      # older package name
-        except ModuleNotFoundError:
-            return "error: web search needs the 'ddgs' package (pip install ddgs)"
-    try:
-        with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=n))
-    except Exception as e:  # noqa: BLE001 - search is best-effort
-        return f"error: web search failed: {type(e).__name__}: {e}"
-    if not results:
-        return "No results."
-    out = [f"[{i}] {r.get('title', '')}\n    {r.get('href') or r.get('url', '')}"
-           f"\n    {(r.get('body') or '')[:300]}" for i, r in enumerate(results, 1)]
-    return _cap("\n".join(out))
-
-
 # --- OpenAlex (keyless) -----------------------------------------------------
 def _openalex_paper(w: dict) -> dict:
     """Map an OpenAlex work onto the common paper dict (ids, status included)."""
@@ -287,14 +262,15 @@ def _openalex_paper(w: dict) -> dict:
             "status": pubstatus.from_openalex(w), "source": "openalex"}
 
 
-def _openalex_by_doi(args):
-    """The verification path for one work: full abstract, identifiers, work type,
-    open-access status, and retraction status from BOTH OpenAlex and Crossref."""
+def _paper_record(doi: str):
+    """One work's record: full abstract, identifiers, work type, open-access status, and
+    retraction status from BOTH OpenAlex and Crossref. Returns (text, work, paper): the
+    record as the model reads it, the OpenAlex work (None when OpenAlex lacks the DOI or
+    could not be reached), and the paper dict with its merged status (None likewise).
+    `text` is an error (`fail`) only when OpenAlex could not be asked; a DOI it lacks is
+    an answer about the DOI."""
     from . import pubstatus
     from .results import fail
-    doi = _norm_doi(args.get("doi") or "")
-    if not doi:
-        return "error: missing 'doi'"
     try:
         w = _get(f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}"
                  f"?mailto={config.contact_email()}")
@@ -315,10 +291,10 @@ def _openalex_by_doi(args):
                 where = ("Crossref has it: " + (pubstatus.describe(crossref)
                                                 or "registered, no notices")
                          + (f' — "{crossref["title"]}"' if crossref.get("title") else ""))
-            return f"OpenAlex has no work with doi:{doi}. {where}."
-        return fail(f"OpenAlex lookup failed: HTTP {e.code}")
+            return f"OpenAlex has no work with doi:{doi}. {where}.", None, None
+        return fail(f"OpenAlex lookup failed: HTTP {e.code}"), None, None
     except Exception as e:  # noqa: BLE001
-        return fail(f"OpenAlex lookup failed: {type(e).__name__}: {e}")
+        return fail(f"OpenAlex lookup failed: {type(e).__name__}: {e}"), None, None
     p = _openalex_paper(w)
     p["doi"] = p["doi"] or doi
     crossref = pubstatus.check_doi(doi)
@@ -331,15 +307,38 @@ def _openalex_by_doi(args):
              f"retraction check: {p['status'].get('checked') or 'none'}"
              + ("" if crossref.get("status") in pubstatus.CHECKED
                 else f" (Crossref: {pubstatus.describe(crossref)})"))
-    return _fmt([p], abstract_chars=None) + extra
+    return _fmt([p], abstract_chars=None) + extra, w, p
 
+
+def _listed_pdf(work) -> str:
+    """The first open-access PDF URL an OpenAlex work lists, or ''."""
+    for loc in ([work.get("best_oa_location"), work.get("primary_location")]
+                + (work.get("locations") or [])):
+        if loc and loc.get("pdf_url"):
+            return loc["pdf_url"]
+    return ""
+
+
+def _text_header(doi: str, record: str, paper) -> str:
+    """The line a full-text read starts with: which paper it is and whether it was
+    retracted, so a passage is never quoted from a retracted work unawares."""
+    if paper is not None:
+        head = _fmt([{**paper, "abstract": "", "authors": []}]).removeprefix("[1] ")
+        checked = (paper.get("status") or {}).get("checked") or "none"
+        return f"{head}\n    retraction check: {checked}"
+    text = getattr(record, "text", record)          # `fail` returns a ToolOutput
+    if text.startswith("error"):
+        return (f"doi:{doi}: the record could not be fetched "
+                f"({text.removeprefix('error: ')}); retraction status unchecked: run "
+                "verify_ids before citing.")
+    return text        # OpenAlex lacks it: what Crossref and doi.org say
 
 # --- Europe PMC (keyless; PubMed/PMC/preprints) -----------------------------
 def _europepmc_rows(query, n, include_preprints=True, from_year=None, to_year=None):
     """One Europe PMC search, mapped onto the common paper dict. Raises on failure.
 
-    Preprints (SRC:PPR) are excluded unless asked for, matching paper_search's policy,
-    and are always flagged when present. PMID/PMCID are carried because many Europe PMC
+    Preprints (SRC:PPR: bioRxiv, medRxiv, Research Square, Preprints.org and more) are
+    included unless asked otherwise, and are always flagged. PMID/PMCID are carried because many Europe PMC
     records (older papers, Agricola) have no DOI to carry forward."""
     q = f"({query})"
     if not include_preprints:
@@ -363,37 +362,19 @@ def _europepmc_rows(query, n, include_preprints=True, from_year=None, to_year=No
     return papers
 
 
-def _europepmc_search(args):
-    """Europe PMC alone — for its own query syntax (e.g. ORGANISM:, SRC:AGR). Everyday
-    discovery should use paper_search, which already includes Europe PMC."""
-    from .results import fail
-    query = args.get("query") or ""
-    if not query:
-        return "error: missing 'query'"
-    n = min(int(args.get("max_results") or 8), 25)
-    try:
-        papers = _europepmc_rows(query, n, include_preprints=True)
-    except Exception as e:  # noqa: BLE001
-        return fail(f"Europe PMC request failed: {type(e).__name__}: {e}")
-    if not papers:
-        return "No results from Europe PMC for this query (the search ran)."
-    return (_fmt(papers) + "\n\nRetraction status is not checked here; run verify_ids "
-            "(or openalex_by_doi) on any paper before citing it.")
-
-
 # --- read_paper: fetch an open-access PDF and extract its text ----------------
-def _oa_pdf_url(doi: str):
-    """Resolve an open-access PDF URL for a DOI: OpenAlex locations first, then Unpaywall
-    (both keyless). Returns (url, failures): `failures` names each lookup that could not
-    be completed, so "no OA copy is listed" and "could not check" stay distinct."""
+def _oa_pdf_url(doi: str, work=None):
+    """Resolve an open-access PDF URL for a DOI: OpenAlex locations first (from `work`
+    when the record was already fetched), then Unpaywall (both keyless). Returns (url,
+    failures): `failures` names each lookup that could not be completed, so "no OA copy
+    is listed" and "could not check" stay distinct."""
     failures = []
     try:
-        w = _get(f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}"
-                 f"?mailto={config.contact_email()}")
-        for loc in ([w.get("best_oa_location"), w.get("primary_location")]
-                    + (w.get("locations") or [])):
-            if loc and loc.get("pdf_url"):
-                return loc["pdf_url"], []
+        w = work if work is not None else _get(
+            f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}"
+            f"?mailto={config.contact_email()}")
+        if _listed_pdf(w):
+            return _listed_pdf(w), []
     except Exception as e:  # noqa: BLE001
         failures.append(f"OpenAlex ({type(e).__name__}: {e})")
     try:
@@ -407,7 +388,7 @@ def _oa_pdf_url(doi: str):
     return "", failures
 
 
-def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1):
+def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1, work=None):
     """Resolve/download an OA PDF and extract text page by page. Returns
     (pages, source_url, n_pages, first_page, error) where `pages` is a list of
     (page_number, text) — error is None on success."""
@@ -416,7 +397,7 @@ def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1):
     if not url and not doi:
         return None, "", 0, 0, "error: provide 'doi' or 'url'"
     if not url:
-        url, failures = _oa_pdf_url(doi)
+        url, failures = _oa_pdf_url(doi, work)
         if not url and len(failures) == 2:
             return None, "", 0, 0, ("error: could not check for an open-access PDF of "
                                     f"doi:{doi} — {'; '.join(failures)}. This says nothing "
@@ -425,8 +406,7 @@ def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1):
             partial = (f" (the {failures[0]} lookup failed, so a copy may still exist)"
                        if failures else "")
             return None, "", 0, 0, (f"No open-access PDF is listed for doi:{doi}{partial}. "
-                                    "Read the abstract via openalex_by_doi, or try a "
-                                    "different DOI.")
+                                    "read_paper without text gives its abstract.")
     try:
         from pypdf import PdfReader
         # pypdf logs a warning for each font it cannot fully decode (hundreds a day on a
@@ -457,31 +437,56 @@ _MAX_HITS = 100
 
 
 def _read_paper(args):
-    """Download an open-access PDF (by DOI or direct url) and extract its text; with a
-    `pattern`, return only the lines matching it. One fetch, two output shapes — pulling
-    a single figure (an N50, a '2n=', an accession) out of a paper is the same call as
-    reading it, so the model never has to pick between two tools over one download.
+    """One paper. By DOI alone: its record (abstract, identifiers, retraction status from
+    OpenAlex and Crossref) and whether an open-access PDF is listed, with no download.
+    With `text`, `pattern` or `start_page` (or a PDF `url`): the PDF's text, or only the
+    lines matching `pattern`, under a header naming the paper and its retraction status.
+    One tool for one paper, so the model never picks between a lookup and a reader, and
+    a passage is never read from a retracted work without saying so. Pulling a single
+    figure (an N50, a '2n=', an accession) out of a paper is the same call as reading it.
 
     Every page is labelled and every hit carries its page number, so a claim can be cited
     to a page; `start_page` reaches text beyond the 20,000-character cap."""
+    doi = _norm_doi(args.get("doi") or "")
+    url = (args.get("url") or "").strip()
     pattern = args.get("pattern") or ""
+    if not doi and not url:
+        return "error: provide 'doi' or 'url'"
     rx = None
-    if pattern:
+    if pattern:      # refused before any request
         try:
             rx = re.compile(pattern, re.IGNORECASE if args.get("ignore_case", True) else 0)
         except re.error as e:
             return f"error: bad regex: {e}"
+    wants_text = bool(args.get("text") or pattern or args.get("start_page") or url)
+    record = work = paper = None
+    if doi:
+        record, work, paper = _paper_record(doi)
+        if not wants_text:
+            if work is None:
+                return record
+            pdf = _listed_pdf(work)
+            return record + ("\nopen-access PDF: listed (read it with text: true, or "
+                             "pull lines with pattern)" if pdf else
+                             "\nopen-access PDF: none listed by OpenAlex (text: true "
+                             "also asks Unpaywall)")
     raw_context = args.get("context")
     context = max(0, min(int(raw_context) if raw_context is not None else (1 if rx else 0), 5))
     # A grep wants every page searched; a plain read wants a bounded dump it can afford
     # to put in context — hence the different max_pages defaults.
     pages, url, npages, first, err = _fetch_pdf_text(
-        args.get("doi"), args.get("url"), args.get("max_pages") or (None if rx else 30),
-        start_page=args.get("start_page") or 1)
+        doi, url, args.get("max_pages") or (None if rx else 30),
+        start_page=args.get("start_page") or 1, work=work)
+    header = _text_header(doi, record, paper) + "\n\n" if doi else ""
     if err:
-        return err
+        return err if err.startswith("error") else header + err
     if not any(text.strip() for _n, text in pages):
-        return f"(no extractable text from {url} — likely a scanned/image PDF)"
+        return header + f"(no extractable text from {url} — likely a scanned/image PDF)"
+    return header + _read_text(pages, url, npages, first, rx, pattern, context)
+
+
+def _read_text(pages, url, npages, first, rx, pattern, context) -> str:
+    """The text of the pages read, or the lines matching `rx`, capped and paged."""
     if rx is None:
         parts, used, stopped_at = [], 0, None
         for number, text in pages:
@@ -520,16 +525,29 @@ def _read_paper(args):
 
 
 # --- NCBI Datasets CLI (genomes/taxonomy/genes) ------------------------------
+def _ncbi_env() -> dict:
+    """The environment the NCBI programs run in: the server's, with EDirect's `EMAIL` set
+    to LEGUMISTA_CONTACT_EMAIL, else an `EMAIL` the operator already set, else the
+    obviously fake default. Never left unset, which would send user@host."""
+    email = (os.environ.get("LEGUMISTA_CONTACT_EMAIL") or os.environ.get("EMAIL")
+             or config.contact_email())
+    return {**os.environ, "EMAIL": email}
+
+
 def _exec(argv: list, stdin: bytes = None, timeout: int = 90) -> subprocess.CompletedProcess:
     """`subprocess.run` for the NCBI CLIs, with two differences that matter for EDirect.
 
     stdin is /dev/null unless bytes are piped: EDirect `cat`s a non-terminal stdin, and
     the inherited one is the MCP client's pipe under stdio. And the CLI runs in its own
     process group, killed whole on timeout: EDirect is bash running curl loops, and
-    killing only the script leaves them fetching (and holding our output pipe)."""
+    killing only the script leaves them fetching (and holding our output pipe).
+
+    EDirect also sends NCBI a contact address with every request, and without `EMAIL`
+    it builds one from the username and the host name. It gets the address the
+    scholarly APIs get instead (`_ncbi_env`)."""
     p = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         start_new_session=True)
+                         start_new_session=True, env=_ncbi_env())
     try:
         out, err = p.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -570,27 +588,91 @@ def _cli_raw(argv: list, stdin: bytes = None, timeout: int = 120):
     return out, None
 
 
+# --- NCBI: `datasets` and EDirect -------------------------------------------------------
+# Each tool is served only where its programs are installed (`ncbi_programs_installed`),
+# so neither its description nor its replies need to say what to do when one is missing.
+NCBI_PROGRAMS = {"ncbi_datasets": ("datasets",),
+                 "ncbi_entrez": ("esearch", "efetch", "esummary")}
+
+
+def ncbi_programs_installed(tool: str) -> bool:
+    return all(shutil.which(p) for p in NCBI_PROGRAMS[tool])
+
+
+def _missing(tool: str) -> str:
+    """Only reached if a program vanished after the server started."""
+    return f"error: {tool} is unavailable on this server: do not retry; use another route."
+
+
 # `datasets` subcommands that only READ from NCBI. `download`/`rehydrate` write files
 # to disk, so they are blocked to keep this tool genuinely read-only.
 _DATASETS_READONLY = {"summary", "taxonomy", "version"}
+# A notice `datasets` prints on stderr whenever NCBI has released a newer client: it says
+# nothing about the result, and the model would read it as something to act on.
+_DATASETS_NAG = re.compile(r"^New version of client .*$\n?", re.M)
+
+
+def _datasets(argv: list):
+    """Run `datasets`; (stdout, error_or_None) with the upgrade notice removed."""
+    out, err = _cli_raw(["datasets", *argv])
+    if err and err.startswith("__missing__"):
+        return None, _missing("ncbi_datasets")
+    if err:
+        err = _DATASETS_NAG.sub("", err).strip()
+    return out, err
 
 
 def _ncbi_datasets(args) -> str:
-    """Thin wrapper over the NCBI `datasets` CLI (read-only subcommands only). Pass the
-    subcommand + flags as an argv list, e.g. ["summary","genome","taxon","Glycine max"]."""
+    """NCBI's `datasets` program. With `taxon`, the public genome assemblies for it as a
+    ranked table; with `args`, the program itself, read-only subcommands only. `args`
+    that ask for a taxon's genomes get the same table: the raw JSON for that question
+    overruns the character cap within one or two assemblies, without saying how many
+    there were."""
     argv = args.get("args")
+    taxon = (args.get("taxon") or "").strip()
+    if argv in (None, []) and taxon:
+        return _assembly_table(taxon, [])
     if not isinstance(argv, list) or not argv:
-        return ('error: pass "args" as a list, e.g. '
-                '["summary","genome","taxon","Glycine max","--as-json-lines"]')
-    sub = str(argv[0]).strip().lower()
+        return ('error: pass "taxon" (e.g. "Glycine max") for its genome assemblies, or '
+                '"args" as a list, e.g. ["summary","gene","symbol","FT2a","--taxon",'
+                '"Glycine max"]')
+    argv = [str(a) for a in argv]
+    sub = argv[0].strip().lower()
     if sub not in _DATASETS_READONLY:
         return (f"error: subcommand '{sub}' is not permitted (this tool is read-only). "
                 f"Allowed: {', '.join(sorted(_DATASETS_READONLY))}. "
                 "Writing/downloading (e.g. 'download', 'rehydrate') is disabled.")
-    if shutil.which("datasets") is None:
-        return ("error: the NCBI 'datasets' CLI is not installed. See "
-                "https://www.ncbi.nlm.nih.gov/datasets/docs/v2/command-line-tools/")
-    return _run_cli(["datasets", *[str(a) for a in argv]])
+    if [a.lower() for a in argv[:3]] == ["summary", "genome", "taxon"] and len(argv) > 3:
+        table = _assembly_table(argv[3], [a for a in argv[4:] if a != "--as-json-lines"],
+                                fall_back=True)
+        if table is not None:
+            return table
+    out, err = _datasets(argv)
+    if err and out is None:
+        return err
+    return _records(out, "record(s)")
+
+
+def _records(out: str, noun: str) -> str:
+    """Raw program output, cut on whole lines (one JSON record each, for json-lines) so
+    no record arrives half-read, with how many were shown of how many."""
+    lines = [line for line in (out or "").splitlines() if line.strip()]
+    if not lines:
+        return "(empty output)"
+    if not lines[0].lstrip().startswith("{") or len(lines) == 1:
+        return _cap("\n".join(lines))
+    kept, used = [], 0
+    for line in lines:
+        if used + len(line) + 1 > MAX_CHARS:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    if not kept:
+        return (f"showing part of 1 of {len(lines)} {noun} (one record exceeds "
+                f"{MAX_CHARS:,} characters; narrow the query):\n" + _cap(lines[0]))
+    more = ("" if len(kept) == len(lines)
+            else " (the rest exceed the character cap; narrow the query)")
+    return f"{count_phrase(len(kept), len(lines), noun)}{more}:\n" + "\n".join(kept)
 
 
 def _first_bioproject(ai: dict) -> str:
@@ -607,20 +689,14 @@ _ASSEMBLY_ROWS = 50
 _LEVEL_RANK = {"Complete Genome": 0, "Chromosome": 1, "Scaffold": 2, "Contig": 3}
 
 
-
-def _ncbi_assembly_status(args) -> str:
-    """Answer 'what reference genomes/assemblies exist for this taxon?' — wraps
-    `datasets summary genome taxon <taxon>` and returns a compact table (accession,
-    level, contig N50, date, organism)."""
-    taxon = (args.get("taxon") or "").strip()
-    if not taxon:
-        return "error: missing 'taxon' (e.g. 'Glycine max' or a taxid)"
-    out, err = _cli_raw(["datasets", "summary", "genome", "taxon", taxon,
-                         "--as-json-lines"])
-    if err:
-        if err.startswith("__missing__"):
-            return ("error: the NCBI 'datasets' CLI is not installed. See "
-                    "https://www.ncbi.nlm.nih.gov/datasets/docs/v2/command-line-tools/")
+def _assembly_table(taxon: str, flags: list, fall_back: bool = False):
+    """'What genome assemblies does NCBI hold for this taxon?': `datasets summary genome
+    taxon` as a table, most complete first, counted in full. `flags` (e.g. --reference)
+    pass through. With `fall_back`, output that is not assembly records returns None,
+    so the caller can show it raw instead."""
+    taxon = taxon.strip()
+    out, err = _datasets(["summary", "genome", "taxon", taxon, *flags, "--as-json-lines"])
+    if err and out is None:
         low = err.lower()
         if "no genome data" in low or "no assemblies" in low or "no records" in low:
             return (f"No genome assemblies are currently available in NCBI for "
@@ -635,6 +711,8 @@ def _ncbi_assembly_status(args) -> str:
             r = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(r, dict) or "accession" not in r:
+            continue
         ai = r.get("assembly_info") or {}
         st = r.get("assembly_stats") or {}
         org = r.get("organism") or {}
@@ -645,10 +723,12 @@ def _ncbi_assembly_status(args) -> str:
                      _first_bioproject(ai) or "-",
                      org.get("organism_name") or "?"))
     if not rows:
+        if fall_back and out.strip():
+            return None
         return f"No assemblies found in NCBI for taxon '{taxon}'."
-    # Count everything the CLI returned, then show the most complete assemblies first
-    # (level, then newest), so the displayed slice is the informative one and the header
-    # never presents the display cap as the total.
+    # Count everything the program returned, then show the most complete assemblies
+    # first (level, then newest), so the displayed slice is the informative one and the
+    # header never presents the display cap as the total.
     rows.sort(key=lambda r: (_LEVEL_RANK.get(r[1], 9), -int(re.sub(r"\D", "", r[3]) or 0)))
     total, rows = len(rows), rows[:_ASSEMBLY_ROWS]
     hdr = (f"{count_phrase(len(rows), total, 'assembly(ies)')} for '{taxon}', most complete "
@@ -658,26 +738,67 @@ def _ncbi_assembly_status(args) -> str:
     return _cap(hdr + body)
 
 
-def _sra_runs(args) -> str:
-    """Answer 'is there public sequencing data for X?' — esearch the SRA db and parse
-    efetch runinfo (CSV) into rows (run, platform, model, spots, bases, layout)."""
-    query = (args.get("query") or "").strip()
-    if not query:
-        return "error: missing 'query' (e.g. 'Vigna unguiculata')"
-    retmax = min(int(args.get("retmax") or 20), 200)
-    search = _cli_raw_bytes(["esearch", "-db", "sra", "-query", query], timeout=60)
-    if isinstance(search, str):   # error message
-        return search
+def _edirect_slice(retmax: int) -> list:
+    """efetch/esummary flags for the first `retmax` records. Both bounds, always: with
+    `-stop` alone, EDirect's LimitUidList (through 26.4 at least) keeps every UID, and a
+    broad SRA query then fetches tens of thousands of records, 5 per request."""
+    return ["-start", "1", "-stop", str(retmax)]
+
+
+def _esearch(db: str, query: str):
+    """(envelope bytes, total hits or None), or an error string."""
+    try:
+        p = _exec(["esearch", "-db", db, "-query", query], timeout=60)
+    except FileNotFoundError:
+        return _missing("ncbi_entrez")
+    except subprocess.TimeoutExpired:
+        return "error: 'esearch' timed out after 60s."
+    if p.returncode != 0 and not p.stdout.strip():
+        return f"[esearch exit {p.returncode}] {p.stderr.decode('utf-8', 'replace').strip()}"
     # esearch prints an ENTREZ_DIRECT envelope whose <Count> is the total hit count.
-    found = re.search(rb"<Count>(\d+)</Count>", search or b"")
-    total = int(found.group(1)) if found else None
+    found = re.search(rb"<Count>(\d+)</Count>", p.stdout or b"")
+    return p.stdout, (int(found.group(1)) if found else None)
+
+
+def _ncbi_entrez(args) -> str:
+    """Entrez through EDirect: esearch on one database, piped to esummary (default) or
+    efetch. Two databases come back as tables, because their raw records overrun the
+    character cap within a few records: 'sra' as runs (from efetch runinfo) and 'gene'
+    as GeneID, symbol, location and aliases (from esummary). Giving `format` returns the
+    raw record instead, as it does for every other database."""
+    db = (args.get("db") or "").strip().lower()
+    query = (args.get("query") or "").strip()
+    if not db or not query:
+        return 'error: provide "db" (e.g. "gene","sra","nuccore","pubmed") and "query"'
+    action = (args.get("action") or "esummary").strip()
+    if action not in ("esummary", "efetch"):
+        return 'error: "action" must be "esummary" or "efetch"'
+    fmt = str(args.get("format") or "").strip()
+    retmax = max(1, min(int(args.get("retmax") or 20), 200))
+    searched = _esearch(db, query)
+    if isinstance(searched, str):
+        return searched
+    search, total = searched
+    if db == "sra" and not fmt:
+        return _sra_table(query, retmax, search, total)
+    if db == "gene" and action == "esummary" and not fmt:
+        return _gene_table(query, retmax, search, total)
+    fetch_argv = [action, *_edirect_slice(retmax)]
+    if action == "efetch" and fmt:
+        fetch_argv += ["-format", fmt]
+    out = _run_cli(fetch_argv, stdin=search)
+    if total is not None and not out.startswith(("error", "[")):
+        out = (f"(the search matched {total:,} record(s); fetched at most {retmax})\n"
+               + out)
+    return out
+
+
+def _sra_table(query: str, retmax: int, search: bytes, total) -> str:
+    """'Is there public sequencing data for X?': efetch runinfo (CSV) as rows."""
     out, err = _cli_raw(["efetch", "-format", "runinfo", *_edirect_slice(retmax)],
                         stdin=search)
     if err:
-        if err.startswith("__missing__"):
-            return ("error: NCBI EDirect is not installed. See "
-                    "https://www.ncbi.nlm.nih.gov/books/NBK179288/")
-        return err
+        return _missing("ncbi_entrez") if err.startswith("__missing__") else err
     import csv
     rows = []
     for row in csv.DictReader(io.StringIO(out)):
@@ -702,53 +823,62 @@ def _sra_runs(args) -> str:
     return _cap(hdr + body)
 
 
-def _cli_raw_bytes(argv: list, timeout: int = 60):
-    """Run a CLI and return raw stdout bytes (for piping), or an error string."""
-    if shutil.which(argv[0]) is None:
-        return ("error: NCBI EDirect is not installed. See "
-                "https://www.ncbi.nlm.nih.gov/books/NBK179288/")
-    try:
-        p = _exec(argv, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return f"error: '{argv[0]}' timed out after {timeout}s."
-    if p.returncode != 0 and not p.stdout.strip():
-        return f"[{argv[0]} exit {p.returncode}] {p.stderr.decode('utf-8','replace').strip()}"
-    return p.stdout
+_GENE_STATUS = {"1": "secondary", "2": "discontinued"}
+# NCBI Gene does not index Phytozome/LIS-style locus names (Phvul.003G044400) but lists
+# the submitter's locus tag among a gene's aliases (PHAVU_003G044400): measured
+# 2026-12-21, the first finds nothing and the second finds GeneID 137806392.
+_DOTTED_LOCUS = re.compile(r"\b[A-Z][a-z]{3,5}\.\w*\d\w*")
+_LOCUS_TAG_HINT = (" NCBI Gene lists another annotation's locus as a locus tag among its "
+                   "aliases, usually the species' LIS abbreviation in capitals and an "
+                   "underscore: search PHAVU_003G044400 for Phvul.003G044400. An empty "
+                   "search under the dotted name is not an absence.")
 
 
-def _edirect_slice(retmax: int) -> list:
-    """efetch/esummary flags for the first `retmax` records. Both bounds, always: with
-    `-stop` alone, EDirect's LimitUidList (through 26.4 at least) keeps every UID, and a
-    broad SRA query then fetches tens of thousands of records, 5 per request."""
-    return ["-start", "1", "-stop", str(retmax)]
-
-
-# --- NCBI EDirect (Entrez: esearch → esummary/efetch) ------------------------
-def _edirect(args) -> str:
-    """Run an Entrez query via EDirect: `esearch -db <db> -query <q>` piped into
-    `esummary` (default) or `efetch -format <format>`. Covers the common search→fetch
-    path without a shell."""
-    db = (args.get("db") or "").strip()
-    query = (args.get("query") or "").strip()
-    if not db or not query:
-        return 'error: provide "db" (e.g. "sra","assembly","pubmed","nuccore") and "query"'
-    action = (args.get("action") or "esummary").strip()
-    if action not in ("esummary", "efetch"):
-        return 'error: "action" must be "esummary" or "efetch"'
-    if shutil.which("esearch") is None:
-        return ("error: NCBI EDirect is not installed. See "
-                "https://www.ncbi.nlm.nih.gov/books/NBK179288/")
-    retmax = min(int(args.get("retmax") or 20), 200)
-    try:
-        search = _exec(["esearch", "-db", db, "-query", query], timeout=60)
-    except subprocess.TimeoutExpired:
-        return "error: 'esearch' timed out after 60s."
-    if search.returncode != 0:
-        return f"[esearch exit {search.returncode}] {search.stderr.decode('utf-8','replace').strip()}"
-    fetch_argv = [action, *_edirect_slice(retmax)]
-    if action == "efetch" and args.get("format"):
-        fetch_argv += ["-format", str(args["format"])]
-    return _run_cli(fetch_argv, stdin=search.stdout)
+def _gene_table(query: str, retmax: int, search: bytes, total) -> str:
+    """NCBI Gene records as rows: GeneID, symbol, description, location and aliases.
+    The aliases are why this table exists: NCBI often lists another annotation's locus
+    name there (PHAVU_003G044400 for LOC137806392), the bridge to LIS's own genes."""
+    import xml.etree.ElementTree as ET
+    out, err = _cli_raw(["esummary", *_edirect_slice(retmax)], stdin=search)
+    if err:
+        return _missing("ncbi_entrez") if err.startswith("__missing__") else err
+    rows = []
+    # One DocumentSummarySet per EDirect batch, so parse the records one by one rather
+    # than the output as one document.
+    for block in re.findall(r"<DocumentSummary\b.*?</DocumentSummary>", out, re.S):
+        try:
+            d = ET.fromstring(block)
+        except ET.ParseError:
+            continue
+        gid = d.findtext("Id") or d.get("uid") or "?"
+        status = _GENE_STATUS.get(d.findtext("Status") or "0", "")
+        if status == "secondary" and (d.findtext("CurrentID") or "0") != "0":
+            status = f"replaced by GeneID:{d.findtext('CurrentID')}"
+        loc = ""
+        info = d.find("GenomicInfo/GenomicInfoType")
+        if info is not None and (info.findtext("ChrStart") or "").isdigit():
+            start, stop = int(info.findtext("ChrStart")), int(info.findtext("ChrStop") or 0)
+            lo, hi = min(start, stop) + 1, max(start, stop) + 1     # NCBI counts from 0
+            loc = (f"{info.findtext('ChrAccVer') or '?'}:{lo:,}-{hi:,} "
+                   f"({'-' if start > stop else '+'})")
+        rows.append((f"GeneID:{gid}", d.findtext("Name") or "?",
+                     d.findtext("Description") or "", loc or "no location",
+                     d.findtext("OtherAliases") or "",
+                     d.findtext("Organism/ScientificName") or "?", status))
+    if not rows:
+        return f"No NCBI Gene records found for '{query}'." + (
+            _LOCUS_TAG_HINT if _DOTTED_LOCUS.search(query) else "")
+    hdr = (f"{count_phrase(len(rows), total if total else len(rows), 'gene(s)')} for "
+           f"'{query}' (GeneID | symbol | description | location, 1-based | aliases | "
+           "organism):\n")
+    body = "\n".join(
+        f"  {gid}  {name}  {desc}  {loc}"
+        + (f"  aliases: {aliases}" if aliases else "") + f"  {org}"
+        + (f"  [{status}]" if status else "")
+        for gid, name, desc, loc, aliases, org, status in rows)
+    tail = ("\nPlace these on LIS genes with lis_gene genes={'ncbi': [...], 'collection': "
+            "<annotation>}.") if any(r[3] != "no location" for r in rows) else ""
+    return _cap(hdr + body + tail)
 
 
 # --- aggregator: fan out + dedupe by DOI ------------------------------------
@@ -776,14 +906,6 @@ def _crossref_row(it, source, date_key="issued"):
             "abstract": _clean_abstract(it.get("abstract") or ""),
             "preprint": it.get("type") == "posted-content",
             "status": pubstatus.from_crossref(it), "source": source}
-
-
-def _preprint_source(it) -> str:
-    """Cold Spring Harbor Lab (Crossref member 246) registers bioRxiv and medRxiv alike
-    as `posted-content`; only the institution/group name tells the two servers apart."""
-    inst = " ".join(i.get("name", "") for i in (it.get("institution") or [])).lower()
-    group = (it.get("group-title") or "").lower()
-    return "medrxiv" if ("medrxiv" in inst or "medrxiv" in group) else "biorxiv"
 
 
 # Reciprocal rank fusion (Cormack, Clarke & Büttcher 2009): score = sum over sources of
@@ -832,17 +954,33 @@ def _fuse(ranked):
     return [rows[k] for k in sorted(scores, key=lambda k: (-scores[k], k))]
 
 
+# Europe PMC's search fields (europepmc.org/searchsyntax). A query written with them is
+# meant for Europe PMC: OpenAlex and Crossref would read 'SRC:AGR' or 'AUTH:"Smith J"'
+# as words and add noise, so such a query goes to Europe PMC alone. Field names only in
+# capitals, as Europe PMC documents them, so prose such as "Note: drought" stays plain.
+_EPMC_FIELDS = (
+    "ABSTRACT", "ACCESSION_ID", "ACCESSION_TYPE", "AFF", "AUTH", "AUTHORID", "CHEBI",
+    "CHEM", "DISEASE", "DOI", "EXT_ID", "FIRST_PDATE", "GENE_PROTEIN", "GO", "GRANT_AGENCY",
+    "GRANT_ID", "HAS_ABSTRACT", "HAS_FT", "HAS_PDF", "IN_EPMC", "IN_PMC", "ISSN", "JOURNAL",
+    "KW", "LANG", "MESH", "OPEN_ACCESS", "ORGANISM", "PMCID", "PUB_TYPE", "PUB_YEAR", "SRC",
+    "TITLE", "TITLE_ABS")
+_EPMC_FIELD_RE = re.compile(r"(?<![A-Za-z_])(?:" + "|".join(_EPMC_FIELDS) + r"):")
+
+
 def _paper_search(args):
     """OpenAlex + Crossref + Europe PMC in parallel, fused by reciprocal rank, with each
     source's outcome reported so a partial answer is labelled partial and a total outage
-    is an error rather than 'No results.'"""
+    is an error rather than 'No results.' A query in Europe PMC's field syntax goes to
+    Europe PMC alone. Preprints are included and flagged unless include_preprints is
+    false: Europe PMC indexes bioRxiv, medRxiv and the other servers within a day."""
     from .results import SourceReport, SourceSummary, fail
     query = args.get("query") or ""
     if not query:
         return "error: missing 'query'"
     n = min(int(args.get("max_results") or 8), 20)
     wide = min(n * _FANOUT, _FANOUT_CAP)
-    include_preprints = bool(args.get("include_preprints"))
+    include_preprints = args.get("include_preprints") is not False
+    fielded = bool(_EPMC_FIELD_RE.search(query))
     # Year bounds. Each API spells this differently, so build the fragments once rather
     # than filtering after the fact -- post-filtering would silently shrink the page and
     # make `max_results` mean something different when a year is given.
@@ -872,17 +1010,12 @@ def _paper_search(args):
     def europepmc():
         return _europepmc_rows(query, wide, include_preprints, from_year, to_year)
 
-    def preprints():
-        data = _get(f"https://api.crossref.org/works?query={q}"
-                    f"&filter=type:posted-content,member:246&rows={wide}&mailto={mail}")
-        return [_crossref_row(it, _preprint_source(it), date_key="posted")
-                for it in (data.get("message") or {}).get("items", [])]
-
-    jobs = [("OpenAlex", openalex), ("Crossref", crossref), ("Europe PMC", europepmc)]
-    if include_preprints:
-        # Preprints are off by default: they are unreviewed, and a corpus built from
-        # them reads as settled literature unless the caller asked for them.
-        jobs.append(("bioRxiv/medRxiv", preprints))
+    # Preprints come from all three sources, flagged in every row; a caller who wants
+    # peer-reviewed work only gets them dropped everywhere, not just from Europe PMC.
+    # (bioRxiv and medRxiv were once fetched from Crossref as Cold Spring Harbor's
+    # posted-content; openRxiv registers them now, and Europe PMC covers them.)
+    jobs = ([("Europe PMC", europepmc)] if fielded else
+            [("OpenAlex", openalex), ("Crossref", crossref), ("Europe PMC", europepmc)])
     summary, ranked = SourceSummary(), []
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         futures = [(name, pool.submit(fn)) for name, fn in jobs]
@@ -892,6 +1025,8 @@ def _paper_search(args):
             except Exception as e:  # noqa: BLE001 - reported per source, never swallowed
                 summary.add(SourceReport.failed(name, e))
                 continue
+            if not include_preprints:
+                papers = [p for p in papers if not p.get("preprint")]
             summary.add(SourceReport(name, hits=len(papers)))
             ranked.append((name, papers))
     if summary.all_failed():
@@ -906,10 +1041,13 @@ def _paper_search(args):
     unchecked = sum(1 for p in shown if not (p.get("status") or {}).get("checked"))
     lines = [summary.header(), body, "",
              f"({len(merged)} unique across sources; {summary.footer()})"]
+    if fielded:
+        lines.append("Europe PMC field query: searched Europe PMC alone, since OpenAlex "
+                     "and Crossref cannot read field syntax.")
     if unchecked:
         lines.append(f"{unchecked} result(s) above came only from Europe PMC, so their "
                      "retraction status was not checked — run verify_ids (or "
-                     "openalex_by_doi) before citing them.")
+                     "read_paper) before citing them.")
     return "\n".join(line for line in lines if line is not None).lstrip("\n")
 
 
@@ -921,108 +1059,110 @@ def _mk(name, description, params, sync_fn, read_only=True):
 
 
 def native_tools() -> list:
-    """The in-package research toolset exposed to the model (all read-only)."""
+    """The in-package research toolset exposed to the model (all read-only). An NCBI
+    tool is left out where its programs are not installed."""
     q = {"query": {"type": "string",
                    "description": "Natural-language topic or keywords to search for."},
          "max_results": {"type": "integer",
                          "description": "Max hits to return, 1–25 (default 8)."}}
-    return [
-        _mk("web_search", "Keyless web search (DuckDuckGo): title, URL and snippet per "
-                          "hit, for what the scholarly indexes miss (lab sites, "
-                          "portals, software). Never cite a paper from it; confirm it "
-                          "with paper_search or openalex_by_doi.",
-            {"type": "object", "properties": q, "required": ["query"],
-             "additionalProperties": False}, _web_search),
-        _mk("openalex_by_doi", "One work by DOI: full abstract, DOI/PMID/PMCID, type, "
-                               "open-access status, citation count, and retraction "
-                               "status from OpenAlex and Crossref. A DOI OpenAlex "
-                               "lacks is checked at Crossref and doi.org, so 'does not "
-                               "exist' and 'not indexed' stay distinct.",
+    tools = [
+        _mk("read_paper",
+            "One paper by DOI: its record (full abstract, DOI/PMID/PMCID, type, "
+            "citation count, retraction status from OpenAlex and Crossref) and whether "
+            "an open-access PDF is listed. A DOI OpenAlex lacks is checked at Crossref "
+            "and doi.org, so 'does not exist' and 'not indexed' stay distinct. Every "
+            "LIS publication_doi, and each DOI lis_lineage returns, can be looked up "
+            "here. With text: true (or a PDF url), the open-access full text, labelled "
+            "by page (cite passages as p. N), up to 30 pages; a capped read names the "
+            "start_page to continue from. With pattern (a regex), only matching lines, "
+            "with page and context, from every page: the way to pull one figure or "
+            "table. Each read starts with the paper's retraction status. Image-only "
+            "PDFs yield no text.",
             {"type": "object",
              "properties": {"doi": {"type": "string",
                                     "description": "DOI, with or without the "
-                                                   "https://doi.org/ prefix."}},
-             "required": ["doi"]},
-            _openalex_by_doi),
-        _mk("europepmc_search", "Europe PMC alone, in its own query syntax (ORGANISM:, "
-                                "SRC:AGR for Agricola). paper_search already covers "
-                                "Europe PMC: use this only for field queries. "
-                                "Preprints are included and flagged.",
-            {"type": "object", "properties": q, "required": ["query"]}, _europepmc_search),
-        _mk("read_paper", "Open-access full text by DOI or PDF URL, labelled by page "
-                          "(cite passages as p. N). With pattern (a regex) only "
-                          "matching lines come back, with page and context, from every "
-                          "page; without it, up to 30 pages, and a capped read names "
-                          "the start_page to continue from. Image-only PDFs yield "
-                          "nothing.",
-            {"type": "object",
-             "properties": {"doi": {"type": "string",
-                                    "description": "DOI of an open-access work."},
+                                                   "https://doi.org/ prefix."},
+                            "text": {"type": "boolean",
+                                     "description": "Read the open-access full text "
+                                                    "(default: false, the record only)."},
                             "url": {"type": "string",
-                                    "description": "Direct http(s) URL of a PDF."},
+                                    "description": "Direct http(s) URL of a PDF, to "
+                                                   "read without a DOI."},
                             "pattern": {"type": "string",
-                                        "description": "Regex; return only matching lines."},
+                                        "description": "Regex; return only matching "
+                                                       "lines (implies text)."},
                             "ignore_case": {"type": "boolean",
-                                            "description": "Case-insensitive pattern (default: true)."},
+                                            "description": "Case-insensitive pattern "
+                                                           "(default: true)."},
                             "max_pages": {"type": "integer",
-                                          "description": "Page cap (default 30, or all pages with a pattern)"},
+                                          "description": "Page cap (default 30, or all "
+                                                         "pages with a pattern)"},
                             "start_page": {"type": "integer",
-                                           "description": "First page to read, 1-based (default 1). "
-                                                          "Use the page a capped read stopped at."},
+                                           "description": "First page to read, 1-based "
+                                                          "(default 1). Use the page a "
+                                                          "capped read stopped at."},
                             "context": {"type": "integer",
-                                        "description": "Lines of context around each pattern "
-                                                       "hit, 0-5 (default 1)."}}},
+                                        "description": "Lines of context around each "
+                                                       "pattern hit, 0-5 (default 1)."}}},
             _read_paper),
-        _mk("ncbi_datasets", "The NCBI datasets CLI as an argv list, read-only "
-                             "subcommands only (summary, taxonomy, version). Needs the "
-                             "CLI installed.",
-            {"type": "object",
-             "properties": {"args": {"type": "array", "items": {"type": "string"},
-                                     "description": "The datasets subcommand and flags, "
-                                                    "e.g. ['summary', 'genome', 'taxon', "
-                                                    "'Glycine max', '--as-json-lines']."}},
-             "required": ["args"]}, _ncbi_datasets),
-        _mk("ncbi_assembly_status", "Public NCBI assemblies for a taxon, most complete "
-                                    "first: accession, assembly level, contig N50, "
-                                    "date, BioProject, organism. At most 50 rows, with "
-                                    "the total. Needs the datasets CLI.",
+        _mk("ncbi_datasets",
+            "Public NCBI genome assemblies for a taxon (with taxon): accession, assembly "
+            "level, contig N50, date, BioProject, organism, most complete first, at "
+            "most 50 rows with the total. An empty result is a finding: no public "
+            "genome as of today. Where NCBI annotates an LIS assembly, its RefSeq "
+            "chromosome titles name that assembly. With args instead, NCBI's datasets "
+            "program itself, read-only subcommands only (summary, taxonomy, version): "
+            "genes, taxonomy, one accession's detail, e.g. ['summary','gene','symbol',"
+            "'FT2a','--taxon','Glycine max'] or ['summary','genome','accession',"
+            "'GCF_000004515.6']; whole records, counted.",
             {"type": "object",
              "properties": {"taxon": {"type": "string",
                                       "description": "Scientific name (e.g. 'Glycine "
-                                                     "max') or NCBI taxid."}},
-             "required": ["taxon"]}, _ncbi_assembly_status),
-        _mk("sra_runs", "SRA runs for an Entrez term: accession, platform, spots, "
-                        "bases, layout, organism, with the total. A taxon term also "
-                        "finds runs of associated organisms (symbionts, pathogens): "
-                        "check the organism column. Needs EDirect.",
-            {"type": "object",
-             "properties": {"query": {"type": "string",
-                                      "description": "Entrez search term, e.g. 'Glycine "
-                                                     "max'."},
-                            "retmax": {"type": "integer", "description": "1–200 (default 20)"}},
-             "required": ["query"]}, _sra_runs),
-        _mk("edirect", "Entrez through EDirect: esearch on one database, piped to "
-                       "esummary (default) or efetch. Needs EDirect.",
+                                                     "max') or NCBI taxid: its genome "
+                                                     "assemblies as a table."},
+                            "args": {"type": "array", "items": {"type": "string"},
+                                     "description": "Instead of taxon: the datasets "
+                                                    "subcommand and flags, e.g. "
+                                                    "['summary', 'taxonomy', 'taxon', "
+                                                    "'Vigna']."}}},
+            _ncbi_datasets),
+        _mk("ncbi_entrez",
+            "NCBI Entrez search (EDirect) on one database: esearch, then esummary "
+            "(default) or efetch, with the total matched. SRA sequencing runs (db "
+            "'sra') come back as a table: run, platform, spots, bases, layout, organism; "
+            "a taxon term also finds runs of associated organisms (symbionts, "
+            "pathogens): check the organism column. NCBI Gene records (db 'gene') come "
+            "back as a table: GeneID, symbol, description, location, and aliases, which "
+            "often hold another annotation's locus name; a gene selector's ncbi form "
+            "places these IDs on LIS genes, and RefSeq names can separate paralogs that "
+            "LIS descriptions do not. Any other database (nuccore, protein, assembly, "
+            "biosample, bioproject, taxonomy, pubmed), or a format, returns the raw "
+            "record.",
             {"type": "object",
              "properties": {"db": {"type": "string",
-                                   "description": "Entrez database, e.g. 'sra', "
-                                                  "'assembly', 'nuccore', 'taxonomy', "
-                                                  "'pubmed'."},
+                                   "description": "Entrez database, e.g. 'gene', 'sra', "
+                                                  "'nuccore', 'bioproject', 'taxonomy'."},
                             "query": {"type": "string",
-                                      "description": "Entrez query, e.g. 'Glycine "
-                                                     "max[Organism]'."},
+                                      "description": "Entrez query, e.g. 'Phaseolus "
+                                                     "vulgaris[Organism] AND receptor "
+                                                     "kinase[Title]'."},
                             "action": {"type": "string", "enum": ["esummary", "efetch"],
                                        "description": "'esummary' (default) or 'efetch'."},
                             "format": {"type": "string",
                                        "description": "efetch output format, e.g. "
-                                                      "'runinfo', 'fasta', 'docsum'."},
+                                                      "'fasta', 'gb', 'runinfo': the raw "
+                                                      "record instead of a table."},
                             "retmax": {"type": "integer", "description": "1–200 (default 20)"}},
-             "required": ["db", "query"]}, _edirect),
-        _mk("paper_search", "Literature search over OpenAlex, Crossref and Europe PMC "
-                            "in parallel, merged and de-duplicated by DOI/PMID. Hits "
-                            "are flagged RETRACTED, EXPRESSION OF CONCERN or PREPRINT; "
-                            "a PARTIAL RESULTS header means a source failed. Preprints "
-                            "are excluded unless include_preprints.",
+             "required": ["db", "query"]}, _ncbi_entrez),
+        _mk("paper_search",
+            "Literature search over OpenAlex, Crossref and Europe PMC (PubMed, PMC, "
+            "Agricola, preprints) in parallel, merged by rank and de-duplicated by "
+            "DOI/PMID. Hits are flagged RETRACTED, EXPRESSION OF CONCERN or PREPRINT "
+            "(unreviewed: say so when citing one); the footer gives each source's "
+            "outcome, and a PARTIAL RESULTS header means a source failed. Europe PMC "
+            "field syntax (SRC:AGR for Agricola, AUTH:, JOURNAL:, MESH:) searches "
+            "Europe PMC alone. Hits found only by Europe PMC have unchecked retraction "
+            "status: run them through verify_ids before citing.",
             {"type": "object",
              "properties": {**q,
                             "max_results": {"type": "integer",
@@ -1036,7 +1176,10 @@ def native_tools() -> list:
                                 "description": "Latest publication year (inclusive)."},
                             "include_preprints": {
                                 "type": "boolean",
-                                "description": "Also search bioRxiv/medRxiv preprints "
-                                               "(default: false)."}},
+                                "description": "false for peer-reviewed work only "
+                                               "(default: true; preprints are "
+                                               "flagged)."}},
              "required": ["query"]}, _paper_search),
     ]
+    return [t for t in tools
+            if t.name not in NCBI_PROGRAMS or ncbi_programs_installed(t.name)]

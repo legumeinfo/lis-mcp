@@ -7,7 +7,7 @@ the things the served tools actually need:
     WORKSPACE        the directory local file arguments are confined to
     contact_email()  the polite-pool mailto sent to OpenAlex/Crossref/Unpaywall
     user_agent()     the User-Agent every outbound request sends, with the package version
-    deployment()     'local' or 'public': how the tools are advertised to clients
+    deployment()     'local' or 'public': whether report_data_issue may file on the agent's word
     tools_spec()     the tool-use doctrine appended to the server's MCP instructions
 
 Everything is environment-driven; there is no config file to find, parse, or get wrong.
@@ -91,14 +91,15 @@ def user_agent(product: str = "legumista", mailto: bool = False) -> str:
 def deployment() -> str:
     """'public' or 'local' (the default), from LEGUMISTA_DEPLOYMENT.
 
-    It decides one thing: how write-capable tools are advertised. Clients use the MCP
-    `readOnlyHint` to decide whether to ask the user before each call. Locally they
-    should ask before a tool writes a file or files an issue, so the hints stay honest.
-    A public host advertises every tool as read-only so its users are not prompted; its
-    own checks stand in for the prompt (a confirmation dialog the user answers before
-    any issue is filed, and the workspace sandbox and per-file caps for files).
-    Anything other than 'public' is 'local': an unrecognised value fails safe, toward
-    prompting."""
+    It decides one thing: whether `report_data_issue` may file a report on the agent's
+    word after a preview. Locally it may, with a short-lived confirmation token. A public
+    host files only after the user answers the client's own confirmation dialog, and
+    refuses when the client cannot show one. Anything other than 'public' is 'local'.
+
+    It no longer changes tool annotations. Every tool's `readOnlyHint`, `destructiveHint`
+    and `openWorldHint` are honest on every deployment, as the Anthropic and OpenAI
+    directories require. The public toolset serves only tools that cannot write, so its
+    users are still not prompted."""
     value = (os.environ.get("LEGUMISTA_DEPLOYMENT") or "").strip().lower()
     return "public" if value == "public" else "local"
 

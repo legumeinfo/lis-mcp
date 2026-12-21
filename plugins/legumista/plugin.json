@@ -1,0 +1,35 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "legumista",
+  "version": "0.1.0",
+  "description": "Search the Legume Information System, NCBI and research literature for evidence about legume genes, genomes and traits.",
+  "author": {
+    "name": "Legume Information System",
+    "url": "https://www.legumeinfo.org"
+  },
+  "homepage": "https://github.com/legumeinfo/legumista#readme",
+  "repository": "https://github.com/legumeinfo/legumista",
+  "license": "MIT",
+  "keywords": ["legumes", "genomics", "genetics", "LIS", "InterMine", "synteny", "QTL", "GWAS"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Legumista",
+        "shortDescription": "Explore legume genomics",
+        "longDescription": "Find genome assemblies, look up genes and compare chromosome regions across legumes. Search the LIS Data Store and InterMine databases for trait associations, markers and gene families. Trace findings to published studies and check identifiers against source records.",
+        "developerName": "Legume Information System",
+        "category": "Scientific Research",
+        "capabilities": [],
+        "websiteURL": "https://www.legumeinfo.org",
+        "supportURL": "https://github.com/legumeinfo/legumista/issues",
+        "logo": "./assets/legumista.png",
+        "composerIcon": "./assets/legumista.png",
+        "defaultPrompt": [
+          "Which Lupinus genome assemblies are available in LIS?",
+          "Which soybean white mold resistance QTLs recur across independent studies?",
+          "Is there a chickpea region syntenic with soybean Rhg1? Show the evidence."
+        ]
+      }
+    }
+  }
+}

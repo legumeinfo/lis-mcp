@@ -29,8 +29,8 @@ Policy, for every connection:
   - the connection is closed after LEGUMISTA_EGRESS_IDLE_SECONDS without traffic
     (default 60) and after LEGUMISTA_EGRESS_MAX_SECONDS in all (default 900)
 
-The server's own environment is never changed: only the workers' is. urllib (web_fetch,
-the catalog download) and the NCBI CLIs keep whatever proxy configuration the operator
+The server's own environment is never changed: only the workers' is. urllib (read_paper,
+the scholarly APIs, the catalog download) and the NCBI CLIs keep whatever proxy configuration the operator
 gave them.
 """
 import os

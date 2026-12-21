@@ -9,11 +9,12 @@
                     CatalogController the lis_* tools read through
   tools_lis.py      LIS Data Store discovery and gene lookup
   tools_mine.py     InterMine PathQueries against the LIS mines
-  tools_native.py   literature (OpenAlex/Crossref/Europe PMC), NCBI CLIs, web search
-  tools_local.py    web_fetch
+  tools_native.py   literature (OpenAlex/Crossref/Europe PMC), NCBI CLIs
   tools_pysam.py    samtools/bcftools/tabix over local and remote indexed files
+  toolsets.py       the public and full toolsets; served-set-aware instructions and hints
   _pysam_worker.py  the child process each samtools/bcftools call runs in
 
-Every tool is read-only unless the server was started with --allow-write, which only the
-genomics dispatchers act on.
+The full toolset (the default over stdio) writes into the workspace; the public toolset
+(the default over HTTP) never writes. There is no separate write flag. Only the genomics
+dispatchers, tabix_index and extract_features act on it.
 """

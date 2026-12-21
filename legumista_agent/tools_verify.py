@@ -264,10 +264,15 @@ def verify_tools() -> list:
     return [Tool(
         name="verify_ids",
         description=(
-            "Check a draft's identifiers before answering: DOIs (exists, retracted, "
-            "title matches), fully qualified LIS gene IDs, LIS collection IDs, "
-            "GCA_/GCF_ accessions. One verdict each: FOUND, NOT FOUND, MISMATCH, "
-            "RETRACTED or UNCHECKED."),
+            "Check a draft's identifiers before answering, including those another "
+            "connector found: DOIs (exists, retracted, title matches), fully qualified "
+            "LIS gene IDs, LIS collection IDs, GCA_/GCF_ accessions. Pass the draft as "
+            "text, or lists; citations as [{doi, title}] also catches a real DOI "
+            "attached to the wrong paper. One verdict each: FOUND, NOT FOUND, "
+            "MISMATCH, RETRACTED or UNCHECKED. FOUND means the identifier exists, not "
+            "that it supports the claim. A gene ID is checked in legumemine, then in "
+            "its species' genus mine, which can spell the same gene differently; NOT "
+            "FOUND names the mines checked."),
         read_only=True, run=run,
         parameters={"type": "object", "additionalProperties": False, "properties": {
             "text": {"type": "string", "description": "Draft text to extract IDs from."},

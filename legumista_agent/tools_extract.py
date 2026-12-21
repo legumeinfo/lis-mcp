@@ -329,9 +329,9 @@ async def _extract(args, allow_write: bool):
         used += len(block) + 1
     return ("\n".join(summary)
             + f"\n{count_phrase(len(shown), len(records), 'record(s)')} inline — the rest "
-              "exceed this reply's size. The server was started without --allow-write, so "
-              "it cannot write them to a file: narrow the selection, or page it with the "
-              "selector's 'offset'.\n\n" + "\n".join(shown))
+              "exceed this reply's size. This server does not write files, so it cannot "
+              "save them to one: narrow the selection, or page it with the selector's "
+              "'offset'.\n\n" + "\n".join(shown))
 
 
 def _plan_all(sel, opts):
@@ -497,9 +497,20 @@ def extract_tools(allow_write: bool = False) -> list:
     return [Tool(
         name="extract_features",
         description=(
-            "Strand-correct sequence for a gene selection (up to 200 genes): protein, "
-            "cds, mrna, gene, upstream, downstream, utr5 or utr3. Headers carry locus "
-            "and source. Large output needs write access, to land in workspace files; "
-            "otherwise the reply says what it left out."),
+            "Extract sequence for genes: protein, CDS, mRNA, gene, UTRs, or upstream and "
+            "downstream flanks (promoters), strand-correct, for a gene selection (up to "
+            "200 genes). protein, "
+            "cds and mrna are taken by model name (the primary model unless "
+            "isoforms='all'); gene, upstream, downstream, utr5 and utr3 are cut from "
+            "the genome, strand-corrected, so upstream on the minus strand lies at "
+            "higher coordinates. flank sets upstream/downstream length, anchor where "
+            "it is measured from, stop_at_neighbor clips it at the next gene, and "
+            "dry_run counts records and bases without fetching. Headers carry locus, "
+            "source and notes such as clipping; CDS notes (no ATG, no stop, internal "
+            "stop) are information, since partial models are normal. "
+            + ("Output too large for one reply goes to a FASTA and a BED file in the "
+               "workspace." if allow_write else
+               "This server does not write files, so output too large for one reply is "
+               "left out, and the reply says how many records.")),
         parameters=params, read_only=not allow_write, run=run,
         writes=lambda a: allow_write and not a.get("dry_run"))]

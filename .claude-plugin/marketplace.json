@@ -1,0 +1,18 @@
+{
+  "name": "legumeinfo",
+  "owner": {
+    "name": "Legume Information System",
+    "url": "https://www.legumeinfo.org"
+  },
+  "metadata": {
+    "description": "Claude plugins from the Legume Information System"
+  },
+  "plugins": [
+    {
+      "name": "legumista",
+      "source": "./plugins/legumista",
+      "description": "Search the Legume Information System, NCBI and research literature for evidence about legume genes, genomes and traits.",
+      "category": "science"
+    }
+  ]
+}

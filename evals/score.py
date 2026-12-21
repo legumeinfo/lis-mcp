@@ -141,6 +141,11 @@ def summarize(cases: dict, records: list) -> dict:
         "tool_calls": len(calls),
         "tool_errors": sum(1 for c in calls if c.get("is_error")),
         "calls_per_record": len(calls) / n if n else 0.0,
+        # A record answered without any tool call answered from the model's own memory.
+        "no_tool_records": sum(1 for g in graded if not g["record"].get("tool_calls")),
+        # With --client claude-code: how often the model searched for tools to load.
+        "searches_per_record": (sum(len(g["record"].get("tool_searches") or [])
+                                    for g in graded) / n if n else 0.0),
         "input_tokens_per_record": sum(u.get("input_tokens", 0) for u in usage) / n if n else 0.0,
         "output_tokens_per_record": sum(u.get("output_tokens", 0) for u in usage) / n if n else 0.0,
         "wrong": [(g["id"], g["reason"]) for g in graded if g["score"] == -1],
@@ -165,6 +170,8 @@ def format_summary(s: dict, baseline: dict = None) -> str:
         f"unsupported identifiers: {s['unsupported_ids']} of {s['ids_in_answers']} in answers",
         f"tool calls: {s['tool_calls']} ({s['calls_per_record']:.1f} per record), "
         f"isError: {s['tool_errors']}",
+        f"answered with no tool call: {s.get('no_tool_records', 0)}   "
+        f"tool searches per record: {s.get('searches_per_record', 0.0):.1f}",
         f"tokens per record: {s['input_tokens_per_record']:.0f} in, "
         f"{s['output_tokens_per_record']:.0f} out",
     ]

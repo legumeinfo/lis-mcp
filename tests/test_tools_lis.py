@@ -236,7 +236,7 @@ def test_find_lists_collections_with_publication_doi(catalog):
     out = _find(taxon="Glycine max", type="annotations")
     assert "Wm82.gnm4.ann1.T8TQ" in out
     assert "publication_doi: 10.1111/tpj.14500" in out
-    assert "openalex_by_doi" in out
+    assert "read_paper" in out
     assert f"path: {ANN}" in out
 
 

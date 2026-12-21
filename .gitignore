@@ -31,3 +31,6 @@ __pycache__/
 
 # Evaluation transcripts written by `python -m evals.run --out runs/...`.
 /runs/
+
+# DSCensor checkout for tests (scripts/fetch-dscensor.sh; CI checks it out here too).
+/_deps/

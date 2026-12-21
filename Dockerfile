@@ -18,8 +18,8 @@
 # Unlike a bare `pip install`, this image also carries the EXTERNAL CLIs that four of the
 # served tools shell out to, so the whole advertised toolset works out of the box:
 #
-#   ncbi_datasets, ncbi_assembly_status  ->  NCBI `datasets`
-#   edirect, sra_runs                    ->  NCBI EDirect (esearch/efetch/esummary/xtract)
+#   ncbi_datasets  ->  NCBI `datasets`
+#   ncbi_entrez    ->  NCBI EDirect (esearch/efetch/esummary/xtract)
 #
 # samtools/bcftools need no system package: pysam's manylinux wheels bundle htslib and
 # both command suites, so the genomics tools install without a C toolchain.
@@ -168,7 +168,7 @@ RUN set -eux; \
 from legumista_agent.mcp_server import build_server, _HANDLERS; \
 build_server(); \
 missing = {'lis_find','lis_files','lis_gene','samtools','bcftools','fasta_fetch',\
-'tabix_query','ncbi_datasets','edirect','sra_runs','read_paper',\
+'tabix_query','ncbi_datasets','ncbi_entrez','read_paper',\
 'mine_gene_proteins','mine_gene_families','mine_gene_ontology',\
 'mine_gene_expression','mine_gene_symbol',\
 'mine_gene_family_members','mine_trait_qtls','mine_trait_gwas',\

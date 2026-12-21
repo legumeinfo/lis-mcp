@@ -5,10 +5,14 @@ One command, `legumista mcp`, which serves the legume-genomics toolset over the 
 Context Protocol. There is no project, config file, or working directory to set up: the
 server is self-contained and the collection catalog ships with the package.
 
-    legumista mcp                      # stdio — how an MCP client spawns a server
-    legumista mcp -t http --port 8000  # a long-running HTTP endpoint
-    legumista mcp --allow-write        # also expose the write-capable genomics ops
-    legumista mcp --allow-report       # also serve report_data_issue (needs a GitHub App)
+    legumista mcp                          # stdio, full toolset (writes)
+    legumista mcp -t http --port 8000      # HTTP, public toolset (read-only)
+    legumista mcp -t http --toolset full   # HTTP, every tool (writes)
+    legumista mcp --allow-report           # full toolset: also serve report_data_issue
+
+The toolset defaults to `public` over HTTP and `full` over stdio; LEGUMISTA_TOOLSET or
+--toolset overrides it. It alone decides writes: the full toolset writes into the
+workspace, the public one never does.
 """
 
 import os
@@ -47,21 +51,22 @@ def mcp(
     root: str = typer.Option(None, "--root", "-C", metavar="DIR",
         help="Directory local file arguments are confined to. Default: the launch "
              "directory. Only matters for the genomics tools' file paths."),
-    allow_write: bool = typer.Option(
-        False, "--allow-write",
-        help="Expose the genomics tools' write operations (samtools sort/index, bcftools "
-             "call, tabix_index, large extract_features output). Off by default — read "
-             "operations only."),
+    toolset: str = typer.Option(None, "--toolset", metavar="public|full",
+        help="Which tools to serve. 'public': the fixed, read-only set the hosted server "
+             "serves. 'full': every tool, writing into the workspace (samtools sort/index, "
+             "bcftools call, tabix_index, large extract_features output). Default: "
+             "LEGUMISTA_TOOLSET, else 'public' over http and 'full' over stdio."),
     allow_report: bool = typer.Option(
         False, "--allow-report",
-        help="Serve report_data_issue, which files data defects as GitHub issues. Also "
-             "needs a GitHub App (LEGUMISTA_GITHUB_APP_ID and _KEY_FILE). Off by default."),
+        help="Serve report_data_issue, which files data defects as GitHub issues. Full "
+             "toolset only; also needs a GitHub App (LEGUMISTA_GITHUB_APP_ID and "
+             "_KEY_FILE). Off by default."),
 ):
     """Start a spec-compliant FastMCP server exposing legumista's tools: the LIS Data
     Store catalog (lis_find/lis_files/lis_gene/lis_synteny, lis_survey/lis_lineage),
     InterMine queries against the LIS mines, scholarly search and read_paper, NCBI
-    datasets + EDirect, web search/fetch, and the pysam genomics suite (samtools,
-    bcftools, tabix, fasta_fetch)."""
+    datasets + EDirect, and the pysam genomics suite (samtools, bcftools, tabix,
+    fasta_fetch)."""
     if transport not in ("stdio", "http"):
         _err(f"[!] unknown transport {transport!r} — use 'stdio' or 'http'.")
         raise typer.Exit(1)
@@ -69,17 +74,34 @@ def mcp(
     if root:
         os.environ["LEGUMISTA_HOME"] = os.path.abspath(root)
 
+    from legumista_agent import toolsets
     from legumista_agent.mcp_server import serve
+
+    try:
+        toolset = toolsets.resolve(toolset, transport)
+    except SystemExit as exc:
+        _err(f"[!] {exc}")
+        raise typer.Exit(1)
+    if toolset == "public" and allow_report:
+        _err("[!] report_data_issue is not in the public toolset: drop --allow-report, "
+             "or serve --toolset full.")
+        raise typer.Exit(1)
+    writes = toolsets.writes(toolset)
 
     # stdio speaks the protocol on stdout, so status must go to stderr to avoid
     # corrupting the JSON-RPC stream; http is a plain server, so stdout is fine.
     log = _err if transport == "stdio" else _out
     log(f"[*] legumista MCP server (transport={transport}"
         + (f", http://{host}:{port}/mcp" if transport == "http" else "")
-        + (", writes ENABLED" if allow_write else "")
+        + f", toolset={toolset}"
+        + (", writes ENABLED" if writes else ", read-only")
         + (", issue reports ENABLED" if allow_report else "") + ") …")
+    if transport == "http" and writes:
+        log("[!] the full toolset writes, and over HTTP every client of this server "
+            "shares one workspace and can read or replace the others' files. Serve the "
+            "public toolset if other people can reach it.")
     try:
-        serve(transport=transport, host=host, port=port, allow_write=allow_write,
+        serve(transport=transport, host=host, port=port, toolset=toolset,
               allow_report=allow_report, log=log)
     except KeyboardInterrupt:
         log("[*] stopped.")

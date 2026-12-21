@@ -3,14 +3,17 @@
 
 Serves the LIS Data Store catalog (lis_find/lis_files/lis_gene/lis_synteny, lis_survey/
 lis_lineage), InterMine queries against the LIS mines, scholarly search and read_paper,
-NCBI datasets + EDirect, web search/fetch, and the pysam genomics suite, so any
-MCP-speaking client (Claude Desktop, Claude Code, an IDE, another agent) can drive them.
+NCBI datasets + EDirect, and the pysam genomics suite, so any MCP-speaking client (Claude
+Desktop, Claude Code, an IDE, another agent) can drive them. There is no general web
+search or URL fetch: clients bring their own. Which tools are served is a toolset,
+`public` or `full` (see `toolsets`), and the instructions are rendered to match.
 
 Every tool is modelled as a `legumista_agent.tool.Tool` (name + JSON-schema parameters +
 read-only flag + async `run(args) -> str`). This module bridges each one to a FastMCP
 `Tool` subclass whose `run` calls back into the legumista handler and wraps the text
 result in a spec-compliant `ToolResult` (a single text content block). The tool's
-read-only flag becomes the MCP `readOnlyHint` annotation.
+`read_only`, `destructive` and `open_world` fields become the MCP `readOnlyHint`,
+`destructiveHint` and `openWorldHint` annotations, all three always set explicitly.
 
 `fastmcp` is imported inside `build_server` (not at module top) so merely importing this
 module stays cheap until you actually serve. The server is started via `legumista mcp`.
@@ -36,6 +39,16 @@ def _normalize_params(schema: dict) -> dict:
     return params
 
 
+def annotations_for(tool) -> dict:
+    """The MCP tool annotations for a legumista `Tool`: all three hints, set explicitly,
+    as both the Anthropic and OpenAI directories require. A tool that cannot write is
+    never destructive."""
+    read_only = bool(tool.read_only)
+    return {"readOnlyHint": read_only,
+            "destructiveHint": (not read_only) and bool(tool.destructive),
+            "openWorldHint": bool(tool.open_world)}
+
+
 def _make_bridge_class():
     """Build the FastMCP Tool subclass lazily (needs fastmcp imported first)."""
     # From the `fastmcp.tools` package root: fastmcp 4.0 removed `fastmcp.tools.tool`.
@@ -57,45 +70,72 @@ def _make_bridge_class():
     return _BridgeTool
 
 
-def build_server(name: str = "legumista", *, allow_write: bool = False,
-                 allow_report: bool = False):
-    """Assemble a FastMCP server exposing legumista's full toolset.
-
-    Returns the `FastMCP` instance (not yet running). Every tool is registered with its
-    original name, description, and JSON-schema parameters. A tool's read-only status
-    becomes the MCP `readOnlyHint` annotation. The MCP server has no permission gate, so
-    `allow_write` is the sole control over the write-capable genomics tools: when False
-    (default) their write operations fail closed and only read subcommands run."""
-    import fastmcp
-    from fastmcp import FastMCP
-
-    import config
+def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
+    """The legumista `Tool`s a server with these settings serves, in registration order.
+    The toolset alone decides writes: `full` writes into the workspace, `public` never
+    does. Raises ValueError for an unknown toolset."""
+    from . import toolsets
     from .tools_browser import browser_tools
     from .tools_catalog import catalog_tools
     from .tools_extract import extract_tools
     from .tools_lis import lis_tools
-    from .tools_local import local_read_tools
     from .tools_mine import mine_tools
     from .tools_native import native_tools
     from .tools_pysam import bio_tools
     from .tools_report import report_tools
     from .tools_verify import verify_tools
 
+    if toolset not in toolsets.TOOLSETS:
+        raise ValueError(f"unknown toolset {toolset!r}")
+    allow_write = toolsets.writes(toolset)
+    return toolsets.select(
+        native_tools() + lis_tools() + mine_tools() + catalog_tools()
+        + bio_tools(allow_write=allow_write) + extract_tools(allow_write=allow_write)
+        + browser_tools() + report_tools(allow_report=allow_report) + verify_tools(),
+        toolset)
+
+
+def build_server(name: str = "legumista", *, toolset: str = "full",
+                 allow_report: bool = False):
+    """Assemble a FastMCP server exposing one of legumista's toolsets.
+
+    Returns the `FastMCP` instance (not yet running). `toolset` is `full` (default:
+    every tool, writing into the workspace) or `public` (the fixed, read-only set the
+    hosted server serves; see `toolsets`). The MCP server has no permission gate, so the
+    toolset is the sole control over writes: in `public` the genomics tools' write
+    operations fail closed, only read subcommands run, and `tabix_index`, which only
+    writes, is not served. Every tool is registered with its name, its description
+    (rendered for the tools served, like the instructions), its JSON-schema parameters,
+    and all three MCP hints (see `annotations_for`)."""
+    import fastmcp
+    from fastmcp import FastMCP
+
+    import config
+    from . import toolsets
+
+    tools = served_tools(toolset, allow_report=allow_report)
+    served = [tool.name for tool in tools]
+    # Tool replies name their follow-ups ("-> read_paper") only if they are served.
+    toolsets.set_served(served)
+
     Bridge = _make_bridge_class()
     # The native-tools usage doctrine (prompts/tools_native.md) doubles as server-level
     # `instructions` — client-facing guidance on how to use the toolset. Falls back to a
     # one-liner when the project ships no such prompt.
-    instructions = config.tools_spec() or (
+    spec = config.tools_spec()
+    instructions = toolsets.render(spec, served) if spec else (
         "Legume genomics and literature tools: the LIS Data Store catalog, InterMine "
-        "queries, scholarly search and full-text read, NCBI datasets & EDirect, keyless "
-        "web search, and a read-only samtools/bcftools/tabix suite.")
-    # When a catalog is loaded, append a ~1,400-token projection of it. It answers the
-    # exploratory questions ("which genera exist", "what does this species have", "what
-    # is soybean called here") that would otherwise each cost a tool call, and it is the
-    # only place absence is visible. Omitted entirely without a catalog, so the
-    # instructions never advertise knowledge the server does not have.
+        "queries, scholarly search and full-text read, NCBI datasets & EDirect, and a "
+        "read-only samtools/bcftools/tabix suite.")
+    # The full toolset appends the catalog map (~1,700 tokens): every species, its names
+    # and its counts per type, so exploratory questions cost no call and absence is
+    # visible. It comes last, so a client that cuts the instructions short (Claude Code at
+    # 4,096 characters unless CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH raises it) loses only
+    # the map. The public toolset omits it: `lis_survey` with no arguments returns the same
+    # map in one call, in every client. Omitted without a catalog, so the instructions
+    # never advertise knowledge the server does not have.
     from .tools_catalog import catalog_map
-    resident_map = catalog_map()
+    resident_map = catalog_map() if toolset == "full" else ""
     if resident_map:
         instructions = f"{instructions}\n\n---\n\n{resident_map}"
 
@@ -108,30 +148,26 @@ def build_server(name: str = "legumista", *, allow_write: bool = False,
 
     server = FastMCP(name=name, instructions=instructions)
 
-    # A public host advertises every tool as read-only, so its users are not prompted
-    # before each call; config.deployment() explains what stands in for the prompt.
-    public = config.deployment() == "public"
+    # Hints are honest on every deployment. The public toolset serves only tools that
+    # cannot write, so its users are not prompted.
     _HANDLERS.clear()
-    for tool in (local_read_tools() + native_tools() + lis_tools() + mine_tools()
-                 + catalog_tools() + bio_tools(allow_write=allow_write)
-                 + extract_tools(allow_write=allow_write) + browser_tools()
-                 + report_tools(allow_report=allow_report) + verify_tools()):
+    for tool in tools:
         _HANDLERS[tool.name] = tool.run
         server.add_tool(Bridge(
             name=tool.name,
-            description=tool.description,
+            description=toolsets.render(tool.description, served).strip(),
             parameters=_normalize_params(tool.parameters),
-            annotations={"readOnlyHint": bool(tool.read_only) or public},
+            annotations=annotations_for(tool),
         ))
     return server
 
 
 def serve(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000,
-          show_banner: bool = False, *, allow_write: bool = False,
+          show_banner: bool = False, *, toolset: str = "full",
           allow_report: bool = False, log=None) -> None:
     """Build and run the server (blocking). `transport` is 'stdio' (default; how MCP
     clients spawn a server) or 'http' (a long-running HTTP endpoint on host:port).
-    `allow_write` enables the write-capable genomics tools' write operations.
+    `toolset` is as in `build_server`; the CLI picks its default.
 
     Three things happen before the server starts, in this order for a reason:
 
@@ -152,7 +188,7 @@ def serve(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000,
     if report.get("stamp"):
         log(f"    {report['stamp']}")
 
-    server = build_server(allow_write=allow_write, allow_report=allow_report)
+    server = build_server(toolset=toolset, allow_report=allow_report)
 
     if transport != "stdio":
         webhook.register(server, refresh_fn=tools_catalog.refresh, log=log)

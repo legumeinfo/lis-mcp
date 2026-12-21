@@ -17,6 +17,20 @@ Any OpenAI-compatible server (llama.cpp, vLLM, ...) instead of the Anthropic API
         --reset-llama-slots --catalog ... --out runs/<name>.jsonl
 The judge then runs on the same server, with thinking off and temperature 0, unless
 --judge-base-url names another; a model judging its own answers is a weaker check.
+
+How the model meets the server (--client):
+  full         every tool definition and the whole instructions, up front (claude.ai or
+               ChatGPT at best).
+  claude-code  as Claude Code passes an MCP server today: the instructions cut at 4,096
+               characters, every tool deferred behind the API's tool search (only names
+               listed up front), descriptions cut at 16,384. Tests whether the guidance
+               that matters arrives before the cut, and whether the model finds and loads
+               the right tools.
+
+Against another checkout (production, say), with the same harness:
+    git worktree add ../legumista-main main
+    python -m evals.run --legumista-path ../legumista-main \
+        --server-kwargs '{"allow_write": true}' --client claude-code ...
 """
 import argparse
 import asyncio
@@ -24,6 +38,7 @@ import contextlib
 import hashlib
 import json
 import os
+import inspect
 import socket
 import sys
 
@@ -106,9 +121,49 @@ def to_anthropic_tools(mcp_tools) -> list:
             for t in mcp_tools]
 
 
+# Claude Code's limits for an MCP server (code.claude.com/docs/en/mcp, "Tool search for
+# MCP server authors", read 2026-12-21): instructions and upfront descriptions are cut
+# at 4,096 characters, descriptions loaded through tool search at 16,384, and with tool
+# search on (the default) only tool names and instructions load at session start.
+CC_INSTRUCTIONS_CUT = 4096
+CC_LOADED_DESCRIPTION_CUT = 16384
+TOOL_SEARCH = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + "… [truncated]"
+
+
+def as_client(client: str, tools: list, instructions: str, name: str = "legumista"):
+    """(tools, system) as `client` would present the server to the model."""
+    instructions = instructions or ""
+    if client == "full":
+        return tools, instructions
+    if client != "claude-code":
+        raise ValueError(f"unknown client {client!r}")
+    deferred = [{**t, "description": _cut(t["description"], CC_LOADED_DESCRIPTION_CUT),
+                 "defer_loading": True} for t in tools]
+    system = (f"# MCP Server Instructions\n\n## {name}\n"
+              f"{_cut(instructions, CC_INSTRUCTIONS_CUT)}\n\n"
+              "The following deferred tools are available through tool search; search "
+              "for a tool to load its definition before calling it: "
+              + ", ".join(t["name"] for t in tools) + ".")
+    return [TOOL_SEARCH] + deferred, system
+
+
+def _server_kwargs(build_server, args) -> dict:
+    """build_server's arguments: --server-kwargs if given, else the toolset, for a
+    checkout whose build_server takes one."""
+    if getattr(args, "server_kwargs", None):
+        return json.loads(args.server_kwargs)
+    if "toolset" in inspect.signature(build_server).parameters:
+        return {"toolset": getattr(args, "toolset", "public")}
+    return {}
+
+
 async def run_case(ai, mcp, tools, system, case, model, max_turns=25, max_tokens=4096):
     """One question, answered with tools. Returns the record score.py reads."""
-    record = {"id": case["id"], "tool_calls": [], "tool_texts": [],
+    record = {"id": case["id"], "tool_calls": [], "tool_texts": [], "tool_searches": [],
               "usage": {"input_tokens": 0, "output_tokens": 0}, "answer": ""}
     messages = [{"role": "user", "content": case["question"]}]
     with blocked_hosts((case.get("inject") or {}).get("block_hosts")):
@@ -118,6 +173,9 @@ async def run_case(ai, mcp, tools, system, case, model, max_turns=25, max_tokens
             record["usage"]["input_tokens"] += resp.usage.input_tokens
             record["usage"]["output_tokens"] += resp.usage.output_tokens
             messages.append({"role": "assistant", "content": resp.content})
+            _record_searches(record, resp.content)
+            if resp.stop_reason == "pause_turn":     # a server tool (search) still running
+                continue
             if resp.stop_reason != "tool_use":
                 record["answer"] = "".join(b.text for b in resp.content if b.type == "text")
                 break
@@ -138,13 +196,30 @@ async def run_case(ai, mcp, tools, system, case, model, max_turns=25, max_tokens
     return record
 
 
+def _record_searches(record, content) -> None:
+    """Each tool search the model ran (with --client claude-code) and what it loaded."""
+    for block in content:
+        kind = getattr(block, "type", "")
+        if kind == "server_tool_use":
+            query = getattr(block, "input", {}) or {}
+            record["tool_searches"].append({"query": query.get("query") or query.get(
+                "pattern"), "found": []})
+        elif kind == "tool_search_tool_result" and record["tool_searches"]:
+            refs = getattr(getattr(block, "content", None), "tool_references", None) or []
+            record["tool_searches"][-1]["found"] = [getattr(r, "tool_name", "")
+                                                    for r in refs]
+
+
 async def judge(ai, model, case, answer) -> dict:
     rubric = (case.get("expect") or {}).get("rubric") or ""
     prompt = JUDGE_PROMPT.format(question=case["question"], answer=answer or "(no answer)",
                                  rubric=rubric or "(none)",
                                  verdict_spec=VERDICT_SPEC if rubric else '"n/a"')
-    resp = await ai.messages.create(model=model, max_tokens=200, temperature=0,
-                                    messages=[{"role": "user", "content": prompt}])
+    # The Anthropic API (version 2026-10-21) rejects temperature on every model; an
+    # OpenAI-compatible server still takes it, for a deterministic judge.
+    extra = {"temperature": 0} if getattr(ai, "takes_temperature", False) else {}
+    resp = await ai.messages.create(model=model, max_tokens=200,
+                                    messages=[{"role": "user", "content": prompt}], **extra)
     text = "".join(b.text for b in resp.content if b.type == "text").strip()
     start, end = text.find("{"), text.rfind("}")
     return json.loads(text[start:end + 1])
@@ -177,10 +252,12 @@ async def run_all(args, ai=None, judge_ai=None, on_record=None, done=frozenset()
         from anthropic import AsyncAnthropic  # evals-only dependency
         ai = AsyncAnthropic()
     judge_ai = judge_ai or ai
-    server = build_server()
+    server = build_server(**_server_kwargs(build_server, args))
     records = []
     async with Client(server) as mcp:
-        tools = to_anthropic_tools(await mcp.list_tools())
+        tools, system = as_client(getattr(args, "client", "full"),
+                                  to_anthropic_tools(await mcp.list_tools()),
+                                  server.instructions)
         for case in cases.values():
             for repeat in range(args.repeats):
                 if (case["id"], repeat) in done:
@@ -188,9 +265,10 @@ async def run_all(args, ai=None, judge_ai=None, on_record=None, done=frozenset()
                 reset_process_caches()
                 if hasattr(ai, "reset"):
                     ai.reset()
-                record = await run_case(ai, mcp, tools, server.instructions, case, args.model,
+                record = await run_case(ai, mcp, tools, system, case, args.model,
                                         max_tokens=getattr(args, "max_tokens", 4096))
                 record["repeat"] = repeat
+                record["client"] = getattr(args, "client", "full")
                 record["judge"] = await judge(judge_ai, args.judge_model or args.model, case,
                                               record["answer"])
                 records.append(record)
@@ -210,6 +288,21 @@ def main(argv=None) -> int:
     parser.add_argument("--catalog", help="path to the pinned catalog.json")
     parser.add_argument("--allow-catalog-drift", action="store_true")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--toolset", choices=("public", "full"), default="public",
+                        help="which toolset the in-process server serves, and which "
+                             "instructions it renders. 'full' writes into the workspace "
+                             "(LEGUMISTA_HOME, else the current directory).")
+    parser.add_argument("--client", choices=("full", "claude-code"), default="full",
+                        help="how the model meets the server: 'full' (every definition "
+                             "and the whole instructions up front) or 'claude-code' "
+                             "(instructions cut at 4,096 characters, tools behind tool "
+                             "search); see the module docstring")
+    parser.add_argument("--legumista-path",
+                        help="a checkout whose legumista_agent to evaluate (e.g. a "
+                             "worktree of main, for a baseline), instead of this one")
+    parser.add_argument("--server-kwargs",
+                        help="JSON arguments for that checkout's build_server, e.g. "
+                             "'{\"allow_write\": true}' (default: the toolset)")
     parser.add_argument("--only", help="comma-separated case ids")
     parser.add_argument("--out", required=True)
     parser.add_argument("--resume", action="store_true",
@@ -233,6 +326,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.api == "openai" and not args.base_url:
         parser.error("--api openai needs --base-url")
+    if args.api == "openai" and args.client == "claude-code":
+        parser.error("--client claude-code uses the Anthropic API's tool search")
+    if args.legumista_path:
+        # Before anything imports legumista_agent: the server under test comes from there.
+        sys.path.insert(0, os.path.abspath(args.legumista_path))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     done = set()
     if args.resume and os.path.exists(args.out):

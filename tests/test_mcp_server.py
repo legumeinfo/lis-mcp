@@ -24,7 +24,6 @@ def _field(obj, snake, camel):
 def _source_tools():
     from legumista_agent.tools_catalog import catalog_tools
     from legumista_agent.tools_lis import lis_tools
-    from legumista_agent.tools_local import local_read_tools
     from legumista_agent.tools_mine import mine_tools
     from legumista_agent.tools_native import native_tools
     from legumista_agent.tools_pysam import bio_tools
@@ -32,7 +31,7 @@ def _source_tools():
     from legumista_agent.tools_browser import browser_tools
     from legumista_agent.tools_extract import extract_tools
     return {t.name: t
-            for t in (local_read_tools() + native_tools() + lis_tools()
+            for t in (native_tools() + lis_tools()
                       + mine_tools() + catalog_tools() + bio_tools() + extract_tools()
                       + browser_tools() + verify_tools())}
 
@@ -41,8 +40,8 @@ def test_served_toolset_conforms_to_mcp_spec():
     """Every legumista tool the server means to serve is advertised, and the served
     surface satisfies the MCP tool spec: name grammar, a JSON-serializable object
     inputSchema, and a readOnlyHint that matches the source tool's read_only flag. The
-    write-capable dispatchers are read-only exactly when the server was started without
-    --allow-write, since they then cannot write."""
+    write-capable dispatchers are read-only exactly in the public toolset, since they
+    then cannot write."""
     from fastmcp import Client
     from legumista_agent.mcp_server import build_server
 
@@ -50,20 +49,25 @@ def test_served_toolset_conforms_to_mcp_spec():
     expected = set(source)
 
     async def check():
-        async with Client(build_server()) as c:
+        async with Client(build_server(toolset="public")) as c:
             tools = await c.list_tools()
             assert {t.name for t in tools} == expected
             for t in tools:
                 assert NAME_GRAMMAR.match(t.name), f"{t.name!r} violates the tool-name grammar"
+                src = source[t.name]
                 assert _field(t.annotations, "read_only_hint", "readOnlyHint") \
-                    is source[t.name].read_only
+                    is src.read_only
+                assert _field(t.annotations, "destructive_hint", "destructiveHint") \
+                    is ((not src.read_only) and src.destructive)
+                assert _field(t.annotations, "open_world_hint", "openWorldHint") \
+                    is src.open_world
                 schema = _field(t, "input_schema", "inputSchema") or {}
                 assert schema.get("type") == "object"
                 assert isinstance(schema.get("properties", {}), dict)
                 json.dumps(schema)                 # advertised schema must serialize
             samtools = next(t for t in tools if t.name == "samtools")
             assert _field(samtools.annotations, "read_only_hint", "readOnlyHint") is True
-        async with Client(build_server(allow_write=True)) as c:
+        async with Client(build_server(toolset="full")) as c:
             samtools = next(t for t in await c.list_tools() if t.name == "samtools")
             assert _field(samtools.annotations, "read_only_hint", "readOnlyHint") is False
 
@@ -83,7 +87,6 @@ def test_no_local_file_tools_are_served():
         async with Client(build_server()) as c:
             names = {t.name for t in await c.list_tools()}
             assert not ({"read_file", "grep"} & names)
-            assert "web_fetch" in names        # tools_local's remaining tool must survive
     _run(check())
     assert not ({"read_file", "grep"} & set(_HANDLERS)), "unadvertised handler still callable"
 
@@ -116,9 +119,9 @@ def test_failures_reach_the_client_flagged_is_error():
 
     async def check():
         async with Client(build_server()) as c:
-            bad = await c.call_tool("openalex_by_doi", {"doi": ""}, raise_on_error=False)
+            bad = await c.call_tool("read_paper", {"doi": ""}, raise_on_error=False)
             assert bad.is_error is True
-            assert bad.content[0].text == "error: missing 'doi'"
+            assert bad.content[0].text == "error: provide 'doi' or 'url'"
 
     _run(check())
 
@@ -131,15 +134,70 @@ def test_every_tool_property_is_described():
     assert not missing, f"parameters without a description: {missing}"
 
 
-def _hints(**build):
+def _annotations(**build):
     from fastmcp import Client
     from legumista_agent.mcp_server import build_server
 
     async def collect():
         async with Client(build_server(**build)) as c:
-            return {t.name: _field(t.annotations, "read_only_hint", "readOnlyHint")
-                    for t in await c.list_tools()}
+            return {t.name: t.annotations for t in await c.list_tools()}
     return _run(collect())
+
+
+def _hints(**build):
+    return {name: _field(a, "read_only_hint", "readOnlyHint")
+            for name, a in _annotations(**build).items()}
+
+
+def _instructions(**build):
+    from fastmcp import Client
+    from legumista_agent.mcp_server import build_server
+
+    async def collect():
+        async with Client(build_server(**build)) as c:
+            return c.instructions or ""
+    return _run(collect())
+
+
+def test_every_tool_sets_all_three_hints_explicitly():
+    """Both plugin directories review the hints: OpenAI requires readOnlyHint,
+    destructiveHint and openWorldHint set explicitly on every tool; Anthropic requires a
+    title and a read-only or destructive hint."""
+    from fastmcp import Client
+    from legumista_agent.mcp_server import build_server
+
+    async def check(**build):
+        async with Client(build_server(**build)) as c:
+            for t in await c.list_tools():
+                a = t.annotations
+                for snake, camel in (("read_only_hint", "readOnlyHint"),
+                                     ("destructive_hint", "destructiveHint"),
+                                     ("open_world_hint", "openWorldHint")):
+                    assert isinstance(_field(a, snake, camel), bool), (t.name, camel)
+                assert t.title or _field(a, "title", "title"), f"{t.name} has no title"
+    _run(check(toolset="public"))
+    _run(check(toolset="full"))
+
+
+def test_only_lis_only_tools_are_closed_world():
+    """openWorldHint is false only where every request stays within LIS or the
+    workspace. lis_gene, extract_features and the link tools are open: a gene selector
+    may ask NCBI. lis_lineage checks DOIs with Crossref."""
+    a = _annotations(toolset="full")
+    closed = {n for n, v in a.items()
+              if _field(v, "open_world_hint", "openWorldHint") is False}
+    mines = {n for n in a if n.startswith("mine_")}
+    assert closed == {"lis_find", "lis_files", "lis_synteny", "lis_survey",
+                      "tabix_index"} | mines
+
+
+def test_a_server_without_write_access_serves_only_tools_that_cannot_write(monkeypatch):
+    """The public toolset serves nothing that writes, so honest hints still leave users
+    unprompted."""
+    monkeypatch.delenv("LEGUMISTA_DEPLOYMENT", raising=False)
+    hints = _hints(toolset="public")
+    assert "tabix_index" not in hints
+    assert all(hints.values()), [n for n, v in hints.items() if not v]
 
 
 def test_a_local_deployment_advertises_write_capable_tools_honestly(monkeypatch):
@@ -149,26 +207,40 @@ def test_a_local_deployment_advertises_write_capable_tools_honestly(monkeypatch)
 
     monkeypatch.delenv("LEGUMISTA_DEPLOYMENT", raising=False)
     monkeypatch.setattr(tools_report, "_app_configured", lambda: True)
-    hints = _hints(allow_write=True, allow_report=True)
+    hints = _hints(toolset="full", allow_report=True)
     for name in ("samtools", "bcftools", "tabix_index", "extract_features",
                  "report_data_issue"):
         assert hints[name] is False, name
     assert hints["jbrowse_link"] is True and hints["lis_gene"] is True
 
 
-def test_a_public_deployment_advertises_every_tool_read_only(monkeypatch):
-    """A public host's users are not prompted; the server's own checks stand in."""
+def test_a_public_deployment_no_longer_overrides_the_hints(monkeypatch):
+    """LEGUMISTA_DEPLOYMENT=public used to advertise every tool as read-only. The
+    directories require honest hints, so a public server's write-capable tools now say
+    they write, exactly as a local server's do."""
     from legumista_agent import tools_report
 
-    monkeypatch.setenv("LEGUMISTA_DEPLOYMENT", "public")
     monkeypatch.setattr(tools_report, "_app_configured", lambda: True)
-    hints = _hints(allow_write=True, allow_report=True)
-    assert all(hints.values()), [n for n, v in hints.items() if not v]
+    monkeypatch.delenv("LEGUMISTA_DEPLOYMENT", raising=False)
+    local = _hints(toolset="full", allow_report=True)
+    monkeypatch.setenv("LEGUMISTA_DEPLOYMENT", "public")
+    assert _hints(toolset="full", allow_report=True) == local
+    assert local["samtools"] is False and local["report_data_issue"] is False
 
 
-def test_an_unknown_deployment_value_fails_safe_toward_prompting(monkeypatch):
-    monkeypatch.setenv("LEGUMISTA_DEPLOYMENT", "pubilc")       # a typo
-    assert _hints(allow_write=True)["samtools"] is False
+def test_no_general_web_tools_are_served():
+    """web_search scraped search engines and web_fetch fetched any URL; the Anthropic and
+    OpenAI directories accept neither, so both were removed. Reading papers does not
+    depend on them: read_paper fetches open-access PDFs itself."""
+    from legumista_agent.mcp_server import _HANDLERS
+
+    hints = _hints()
+    assert not ({"web_search", "web_fetch"} & set(hints))
+    assert not ({"web_search", "web_fetch"} & set(_HANDLERS))
+    assert "read_paper" in hints
+    text = _instructions()
+    assert "web_search" not in text and "web_fetch" not in text
+    assert "`read_paper`" in text
 
 
 def test_report_data_issue_is_served_only_with_the_flag_and_an_app(monkeypatch):

@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 
 import config
 
-from . import tools_lis
+from . import tools_lis, toolsets
 from .results import count_phrase
 from .tools_catalog import catalog_stamp, catalog_unavailable, controller
 from .tools_native import _get, _get_bytes, _validate_url
@@ -491,7 +491,9 @@ def _resolve_ncbi(inputs, record, index, sel):
             wanted.setdefault(match.group(1), name)
         elif name:
             sel.lines.append(f"not found {name}: not an NCBI Gene ID (LOC<number>, "
-                             "<number> or GeneID:<number>); edirect(db='gene') finds them")
+                             "<number> or GeneID:<number>); "
+                             + toolsets.ref("ncbi.gene", "ncbi_entrez(db='gene')")
+                             + " finds them")
     if not wanted:
         return []
     try:
@@ -800,20 +802,42 @@ def resolve(selector) -> Selection:
 
 SELECTOR_SCHEMA = {
     "type": "object",
-    "description": "A gene selector: exactly one of ids, region, family or ncbi.",
+    "description": ("A gene selector: a gene list by definition, exactly one of ids, "
+                    "region, family or ncbi. The server resolves it on every call, so the "
+                    "same selector can be reused. The reply accounts for every input "
+                    "(resolved directly, via symbol, via superseded ID, not found, or "
+                    "refused: one annotation per selection); report a miss with the "
+                    "routes it names."),
     "properties": {
         "ids": {"type": "array", "items": {"type": "string"},
-                "description": "Up to 200 gene IDs, symbols or superseded IDs."},
+                "description": "Up to 200 gene IDs, curated symbols or superseded IDs; "
+                               "collection is needed unless an ID is fully qualified."},
         "region": {"type": "string",
-                   "description": "'contig:start-end', 1-based; genes overlapping it."},
+                   "description": "'contig:start-end', 1-based: genes whose coding "
+                                  "extent overlaps it. If the assembly has several "
+                                  "annotations, the reply lists them to choose from."},
         "family": {"type": "string",
                    "description": "A legume.fam3 or legfed_v1_0 family id; needs "
-                                  "collection."},
+                                  "collection. Its members in that annotation, read "
+                                  "from its own assignment file, so the list is "
+                                  "complete."},
         "ncbi": {"type": "array", "items": {"type": "string"},
-                 "description": "NCBI Gene IDs (LOC…), placed by locus; needs collection."},
+                 "description": "NCBI Gene IDs (LOC…, GeneID:<n> or the bare number); "
+                                "needs collection. Placed by locus "
+                                "where NCBI annotates the same assembly, matched by "
+                                "identical sequence length (otherwise 'not placed'); "
+                                "each row keeps NCBI's name, which can separate "
+                                "paralogs that LIS describes alike."},
         "collection": {"type": "string", "description": "The annotation collection."},
         "translate_to": {"type": "string",
-                         "description": "Another annotation to move the selection to."},
-        "offset": {"type": "integer", "description": "Genes to skip, for paging."},
+                         "description": "Another annotation to move the selection to. "
+                                        "Same assembly: by locus overlap, so renamed "
+                                        "genes map. Same species, other assembly: by "
+                                        "gene name or synonym file. Across species: "
+                                        "through shared gene families, one-to-many, so "
+                                        "a match can be a paralog."},
+        "offset": {"type": "integer",
+                   "description": "Genes to skip, for paging; the reply names the next "
+                                  "offset."},
     },
 }

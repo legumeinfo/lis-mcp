@@ -213,10 +213,14 @@ def test_every_answer_names_the_catalog_that_produced_it(catalog):
 
 
 # --- lis_survey -----------------------------------------------------------------------
-def test_survey_lists_genera_with_counts(catalog):
+def test_survey_without_arguments_returns_the_full_catalog_map(catalog):
+    """The no-argument survey is the discovery call: the same map the full toolset puts
+    in its instructions, so the public toolset and clients that cut the instructions
+    short reach every species, its names and its counts in one call."""
     out = _survey()
-    assert "Glycine" in out and "Phaseolus" in out
-    assert "2 genera" in out or "genera" in out
+    assert C.catalog_map().strip() in out
+    assert "Glycine max" in out and "Phaseolus" in out
+    assert "genera" in out and "collections" in out
 
 
 def test_survey_reports_types_for_a_species(catalog):
@@ -369,10 +373,19 @@ def test_map_stays_small_enough_to_be_resident(catalog):
     assert len(C.catalog_map()) < 20_000
 
 
-def test_server_instructions_include_the_map_when_a_catalog_is_loaded(catalog):
+def test_full_instructions_include_the_map_when_a_catalog_is_loaded(catalog):
     from legumista_agent.mcp_server import build_server
 
-    assert "LIS Data Store map" in (build_server().instructions or "")
+    assert "LIS Data Store map" in (build_server(toolset="full").instructions or "")
+
+
+def test_public_instructions_omit_the_map_and_point_to_lis_survey(catalog):
+    """The public toolset leaves the map to lis_survey, which every client reaches."""
+    from legumista_agent.mcp_server import build_server
+
+    text = build_server(toolset="public").instructions or ""
+    assert "LIS Data Store map" not in text
+    assert "`lis_survey` with no arguments returns the full catalog" in text
 
 
 def test_server_instructions_omit_the_map_without_a_catalog(no_catalog):
@@ -532,7 +545,7 @@ def test_lineage_uses_build_time_status_without_a_request(catalog, monkeypatch):
     monkeypatch.setattr(pubstatus, "check_doi",
                         lambda doi: (_ for _ in ()).throw(AssertionError("no live check")))
     out = C._lineage({"collection": "Wm82.gnm4.ann1.T8TQ"})
-    assert "10.1111/tpj.14500   -> openalex_by_doi" in out
+    assert "10.1111/tpj.14500   -> read_paper" in out
 
 
 def test_resolve_taxon_reports_what_is_wrong_with_the_name(catalog, monkeypatch):

@@ -1,0 +1,20 @@
+{
+  "name": "legumeinfo",
+  "interface": {
+    "displayName": "Legume Information System"
+  },
+  "plugins": [
+    {
+      "name": "legumista",
+      "source": {
+        "source": "local",
+        "path": "./plugins/legumista"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Scientific Research"
+    }
+  ]
+}

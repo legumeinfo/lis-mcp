@@ -6,12 +6,11 @@ import re
 
 import pytest
 
-from legumista_agent.tools_local import local_read_tools
 from legumista_agent.tools_native import native_tools
 from legumista_agent.tools_pysam import bio_tools
 
 NAME_GRAMMAR = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")   # OpenAI / MCP tool-name grammar
-ALL_TOOLS = local_read_tools() + native_tools() + bio_tools(allow_write=True)
+ALL_TOOLS = native_tools() + bio_tools(allow_write=True)
 
 
 @pytest.mark.parametrize("tool", ALL_TOOLS, ids=[t.name for t in ALL_TOOLS])

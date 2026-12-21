@@ -545,7 +545,7 @@ def test_one_worker_reads_a_whole_selection(world, monkeypatch):
 def test_large_output_without_write_access_says_what_it_left_out(world, monkeypatch):
     monkeypatch.setattr(X, "INLINE_CHARS", 1200)
     out = extract(genes=SEL, feature="gene")
-    assert "showing" in out.text and "without --allow-write" in out.text
+    assert "showing" in out.text and "does not write files" in out.text
     assert len(records(out.text)) < 3
     assert not list(world["ws"].iterdir())
 

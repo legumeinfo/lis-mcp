@@ -55,7 +55,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 
-from . import catalog_source
+from . import catalog_source, toolsets
 from .tool import Tool
 from .tools_native import _cap
 
@@ -472,15 +472,17 @@ def _survey(args) -> str:
         return _cap("\n".join(lines))
 
     if not genus:
+        # The whole catalog map: every species, its names and its counts per type. It is
+        # the same text the full toolset appends to its instructions, so a client that
+        # cuts the instructions short (or the public toolset, which omits it) reaches it
+        # in one call. Bounded by the number of species, well under the reply cap.
         counts = {}
         for coll in ctl.collections:
             counts[coll["genus"]] = counts.get(coll["genus"], 0) + 1
-        lines.append(f"\n{len(counts)} genera, {len(ctl.collections)} collections:")
-        for name in sorted(counts):
-            lines.append(f"  {name:<18} {counts[name]:>5}")
-        lines.append("\nPass 'taxon' for one species, or 'needs' to ask which species "
-                     "hold several data types at once.")
-        return _cap("\n".join(lines))
+        return _cap(catalog_map()
+                    + f"\n{len(counts)} genera, {len(ctl.collections)} collections. Pass "
+                      "'taxon' for one species or genus (with its synteny partners), or "
+                      "'needs' for the species that hold several data types at once.")
 
     types = ctl.list_types(genus=genus, species=species)
     scope = f"{genus} {species}".strip()
@@ -554,7 +556,7 @@ def _lineage(args) -> str:
             status = published.get(doi) or pubstatus.check_doi(doi)
             flag = pubstatus.describe(status)
             lines.append(f"  {doi}" + (f"   {flag}" if flag else "")
-                         + "   -> openalex_by_doi / read_paper")
+                         + "   -> " + toolsets.hint("lit.doi", "lit.fulltext"))
     else:
         lines.append("\nno publication DOI is published for anything in this chain.")
     return _cap("\n".join(lines))
@@ -568,37 +570,53 @@ def _mk(name, description, params, sync_fn):
 
 
 def catalog_tools() -> list:
-    """Whole-store tools, available only when a catalog is configured."""
-    return [
+    """Whole-store tools, available only when a catalog is configured.
+
+    lis_survey reads only the resident catalog, so it is closed-world (MCP
+    openWorldHint false); lis_lineage checks each DOI with Crossref and doi.org."""
+    tools = [
         _mk("lis_survey",
-            "Coverage across the whole Data Store: genera and their counts, a species' "
-            "data types, or with needs the species that hold every one of several "
-            "types. For questions of coverage and absence: a zero here is a finding.",
+            "The full LIS catalog of legume species (soybean, peanut, common bean, cowpea, "
+            "Medicago…), for discovering what LIS holds. With no arguments: "
+            "every species in the Data Store, with its common name and five-letter "
+            "abbreviation and how many collections of each data type it holds (a type "
+            "absent from a species' line is zero), plus synteny partners. With taxon: one "
+            "species' or genus's data types and synteny partners. With needs: the species "
+            "that hold every one of several types at once. Read from the resident "
+            "catalog, instantly; a zero here is a finding, not a gap.",
             {"type": "object",
              "properties": {
                  "taxon": {"type": "string",
                            "description": "Species or genus: Latin name, common name "
                                           "or abbreviation, e.g. 'Glycine max', "
-                                          "'soybean', 'glyma'. Omit to list all genera."},
+                                          "'soybean', 'glyma'. Omit both arguments "
+                                          "for the full catalog."},
                  "needs": {"type": "array", "items": {"type": "string"},
                            "description": "Collection types that must ALL be present, "
-                                          "e.g. ['diversity','expression']."}},
+                                          "e.g. ['diversity','expression']. Answers "
+                                          "across all species; taxon is ignored with it."}},
              "additionalProperties": False}, _survey),
         _mk("lis_lineage",
-            "A collection's derived_from chain and every publication the result rests "
-            "on, de-duplicated, with retraction status. Says when the collection has "
-            "no publication of its own.",
+            "What to cite for a dataset: walks a collection's derived_from chain to "
+            "the assembly and returns every publication DOI the result rests on, "
+            "de-duplicated, with retraction status. A collection with no publication "
+            "of its own is marked so, and the DOIs listed are then its sources'.",
             {"type": "object",
              "properties": {"collection": {"type": "string",
                                            "description": "Collection id or path."}},
              "required": ["collection"], "additionalProperties": False}, _lineage),
     ]
+    for tool in tools:
+        tool.open_world = tool.name != "lis_survey"
+    return tools
 
 
 # --- resident map ---------------------------------------------------------------------
-# A compact projection of the catalog, injected into the MCP server's instructions so the
-# model starts oriented instead of spending turns on exploratory calls ("which genera
-# exist?", "what does Glycine max have?", "what is soybean called here?").
+# A compact projection of the catalog: every species, its names and its counts per type.
+# The full toolset appends it to the MCP server's instructions, so the model starts
+# oriented instead of spending turns on exploratory calls ("which genera exist?", "what
+# does Glycine max have?", "what is soybean called here?"); lis_survey with no arguments
+# returns it in every toolset.
 #
 # Sizing, measured: the full catalog is ~557,000 tokens and one species' full records is
 # ~256,000 -- neither can be resident. This projection is ~1,400 tokens because it carries

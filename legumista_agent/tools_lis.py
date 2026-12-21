@@ -35,7 +35,7 @@ catalog itself, so ``GmNARK`` resolves without touching the network at all.
 
 Design, unchanged: these tools **resolve, they do not retrieve**. They return URLs and
 sequence names that `fasta_fetch`, `tabix_query`, `bcftools` and `samtools` read, and
-DOIs that `openalex_by_doi`/`read_paper` follow.
+DOIs that `read_paper` follows.
 """
 import asyncio
 import gzip
@@ -45,6 +45,7 @@ import re
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
+from . import toolsets
 from .results import count_phrase, fail
 from .tool import Tool
 from .tools_catalog import (catalog_stamp, catalog_unavailable, controller,
@@ -188,7 +189,7 @@ def _collection_lines(record, with_taxon=False):
         lines.append(f"    expression_unit: {record['expression_unit']}")
     if record.get("publication_doi"):
         lines.append(f"    publication_doi: {record['publication_doi']}"
-                     "   -> openalex_by_doi / read_paper")
+                     "   -> " + toolsets.hint("lit.doi", "lit.fulltext"))
     if record.get("source"):
         lines.append(f"    source: {record['source']}")
     return lines
@@ -372,7 +373,7 @@ def _record_lines(record):
         lines.append(f"publication_doi: {record['publication_doi']}"
                      + (f"  ({record['publication_title']})"
                         if record.get("publication_title") else "")
-                     + "   -> openalex_by_doi / read_paper")
+                     + "   -> " + toolsets.hint("lit.doi", "lit.fulltext"))
     else:
         lines.append("publication_doi: none — this collection records no publication of "
                      "its own" + ("; its sources' are in lis_lineage" if parents else ""))
@@ -1016,7 +1017,7 @@ def _gene(args) -> str:
     lines += _neighbour_lines(record, gff, bed, contig, gene_id)
     if record.get("publication_doi"):
         lines.append(f"  publication_doi: {record['publication_doi']}"
-                     "   -> openalex_by_doi")
+                     "   -> " + toolsets.hint("lit.doi"))
     lines.append(f"  {catalog_stamp(ctl)}")
     return _cap("\n".join(lines))
 
@@ -1334,11 +1335,16 @@ def _parse_region(region):
 
 
 # --- registry -------------------------------------------------------------------------
-def _mk(name, description, params, sync_fn):
+def _mk(name, description, params, sync_fn, *, open_world=True):
     async def run(a, _f=sync_fn):
         return await asyncio.to_thread(_f, a)
     return Tool(name=name, description=description, parameters=params,
-                read_only=True, run=run)
+                read_only=True, run=run, open_world=open_world)
+
+
+# Tools whose every request stays within the LIS Data Store (MCP openWorldHint false).
+# lis_gene is not among them: its gene selector accepts NCBI Gene IDs and asks NCBI.
+_CLOSED_WORLD = {"lis_find", "lis_files", "lis_synteny"}
 
 
 def genes_selector_schema() -> dict:
@@ -1349,14 +1355,18 @@ def genes_selector_schema() -> dict:
 
 def lis_tools() -> list:
     """Read-only tools for the LIS Data Store, served from the resident catalog."""
-    return [
+    tools = [
         _mk("lis_find",
-            "Find LIS Data Store collections in the resident catalog. No arguments: "
-            "the genera. taxon: its data types. taxon and type: its collections, with "
-            "synopsis, genotype, expression unit and publication DOI. query matches "
-            "collection ids, across the whole catalog unless taxon or type narrow it. "
-            "Ids end in an arbitrary 4-character key (<strain>.gnmN.annN.<key>): take "
-            "them from here.",
+            "Find legume datasets: LIS Data Store collections (genomes, annotations, "
+            "expression, variants, maps…) in the resident catalog (instant, no "
+            "network). No arguments: the genera. taxon: its data types. taxon and "
+            "type: its collections, with synopsis, genotype, expression unit and "
+            "publication_doi. query matches collection ids as a case-insensitive "
+            "substring, across the whole catalog unless taxon or type narrow it; an "
+            "exact id is listed first, and a query no id contains is tried as a "
+            "collection written as a gene ID carries it, a data type and a taxon, the "
+            "reply saying which matched. Ids end in an arbitrary 4-character key "
+            "(<strain>.gnmN.annN.<key>): take them from here, never build them.",
             {"type": "object",
              "properties": {
                  "taxon": {"type": "string",
@@ -1379,22 +1389,46 @@ def lis_tools() -> list:
                                                 "(default 10)."}},
              "additionalProperties": False}, _find),
         _mk("lis_files",
-            "Everything the catalog records about one collection (taxon, genotype, "
-            "publication or its absence, expression unit, accessions, derived_from), "
-            "then its files: which are region-readable and the call that reads each, "
-            "which are NOT INDEXED, and how the file list was obtained.",
+            "A LIS collection's record and file list: everything the catalog records "
+            "about one collection (taxon, genotype, publication or its absence, "
+            "expression unit, accessions such as genbank_accession, bioproject and "
+            "sraproject, derived_from), then its files: which are region-readable and "
+            "the call that reads each, and which are NOT INDEXED (whole-file downloads "
+            "only, not readable through these tools). How the file list was obtained "
+            "matters: from the collection's CHECKSUM (authoritative), CONFIRMED (built "
+            "from the naming convention and checked to exist) or PREDICTED (built "
+            "from the convention, unchecked: a file may 404). FILE LIST UNAVAILABLE "
+            "means the metadata is missing, not that the collection is empty. Protein "
+            "and CDS FASTAs are indexed by model name, so fasta_fetch with that name "
+            "as the region returns one sequence without a download. A parent's "
+            "publication_doi is the parent's, not this collection's.",
             {"type": "object",
              "properties": {"collection": {"type": "string",
                                            "description": "Datastore path, collection "
                                                           "id, or full datastore URL."}},
              "required": ["collection"], "additionalProperties": False}, _files),
         _mk("lis_gene",
-            "One gene in a LIS annotation: gene span and coding extent, description, "
-            "and ready calls for its protein, CDS and gene models. Takes an ID, a "
-            "curated symbol or a superseded ID; the reply names the route that "
-            "resolved it, and a miss lists every route checked. An ID from another "
-            "assembly will not resolve. With genes (a selector) in place of gene: one "
-            "row per gene, with locus, protein length and description.",
+            "Gene lookup: one legume gene in a LIS annotation, with gene span (UTRs included, "
+            "from the GFF3 gene row) and coding extent (gene_models_main.bed), "
+            "description, the nearest genes either side with their descriptions "
+            "(clusters and tandem repeats show there), and ready calls for its "
+            "protein, CDS and gene models. Gene IDs are "
+            "<abbrev>.<strain>.gnmN.annN.<name>: one bare name can exist in several "
+            "assemblies as different loci, so name the assembly; names need not "
+            "survive re-annotation (move between annotations with a selector's "
+            "translate_to), and their letters carry no meaning. gene takes an exact "
+            "ID, the same name without its first token as a genus mine spells it "
+            "(resolved only when one gene matches), a curated symbol "
+            "(species-prefixed, as LIS curates them) or a superseded ID from the "
+            "collection's synonym file. The reply names the route that resolved it; a "
+            "miss lists every route and whether it ran. An ID from another assembly "
+            "will not resolve: it is not a synonym. Coordinates are 1-based, "
+            "inclusive, and belong to that assembly: never compare them across "
+            "assemblies. Descriptions are transferred from homologs (a bracketed "
+            "species names the homolog's), so they make a candidate, never a function. "
+            "With genes (a selector) in place of gene: one row per gene, with span, "
+            "protein length and the first clause of the GFF3 Note; a length far below "
+            "the rest of a family usually marks a partial model.",
             {"type": "object",
              "properties": {"gene": {"type": "string",
                                      "description": "Gene ID, mRNA ID, or curated "
@@ -1405,11 +1439,16 @@ def lis_tools() -> list:
                                                           "or id."}},
              "required": [], "additionalProperties": False}, _gene),
         _mk("lis_synteny",
-            "Synteny between LIS assemblies. With genome or gene alone: every partner "
-            "assembly, including pairs stored under the partner's collection. With "
-            "partner, and optionally a region on the requested genome: blocks with "
-            "score and median_Ks, the requested genome on the left. Usually published "
-            "for one, often older, assembly per species; the reply names it.",
+            "Synteny between LIS assemblies. genome (an assembly; or a species, genus "
+            "or common name, which lists its assemblies that have synteny, with "
+            "partner counts) or gene alone: every partner assembly, including pairs "
+            "stored under the partner's collection. Add partner, and optionally a "
+            "region on the requested genome: blocks with score and median_Ks, the "
+            "requested genome on the left. Synteny is usually published for one, often "
+            "older, assembly per species: asking about another returns the one that "
+            "has it. Ks scales with divergence between the pair: never turn it into a "
+            "confidence tier. A species' pairs are often filed under its partners' "
+            "collections, so lis_survey can show it with no synteny.",
             {"type": "object",
              "properties": {
                  "genome": {"type": "string",
@@ -1430,3 +1469,6 @@ def lis_tools() -> list:
                                                  "partner in the current catalog)."}},
              "additionalProperties": False}, _synteny),
     ]
+    for tool in tools:
+        tool.open_world = tool.name not in _CLOSED_WORLD
+    return tools

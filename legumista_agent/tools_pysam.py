@@ -3,7 +3,7 @@
 
 Rather than reimplement a handful of fixed operations, this exposes the **whole**
 samtools and bcftools command suites as two general dispatcher tools (`samtools`,
-`bcftools`), the same argv-list convention `tools_native.ncbi_datasets`/`edirect` use for
+`bcftools`), the same argv-list convention `tools_native.ncbi_datasets` uses for
 the NCBI CLIs. Between them they cover the bulk of everyday genomics work — view, sort,
 index, depth, coverage, flagstat, idxstats, stats, consensus, mpileup, call, norm, query,
 annotate, merge, markdup, faidx, … — so new capability is a new argv, not new code. Two
@@ -18,9 +18,9 @@ Read vs write, and the permission model:
   checked against the bundled CLI source to have no filesystem side effect. Anything else
   — another subcommand, an output option (`-o`, `view -U`, `fastq -1`, `--write-index`),
   an option this table does not know, a getopt abbreviation of one it does — is a
-  **write**, and runs only when the server was started with `legumista mcp
-  --allow-write`. The MCP server has no permission gate, so that flag is the sole control
-  and the classifier is enforced by the tool's own guard — writes fail closed without it.
+  **write**, and runs only in the full toolset (the public toolset never writes). The MCP server has no
+  permission gate, so that setting is the sole control and the classifier is enforced by
+  the tool's own guard — writes fail closed without it.
   A denylist of output flags cannot be made complete over two CLIs this size; an
   allowlist fails closed when either CLI grows a new option.
 
@@ -56,6 +56,7 @@ import urllib.parse
 
 from . import egress_proxy
 from .tool import Tool
+from . import toolsets
 from .tools_native import MAX_CHARS, BlockedURLError, _cap, _sandbox_path, _validate_url
 
 MAX_RECORDS = int(os.environ.get("LEGUMISTA_PYSAM_MAX_RECORDS", "200"))
@@ -330,17 +331,31 @@ def _parse_region(region: str):
     return contig, start, hi, None
 
 
+# Where a write that this server refuses can run instead: the public toolset never
+# writes.
+_WRITES_ELSEWHERE = ("Legumista run locally with write access (https://github.com/legumeinfo/legumista/blob/main/docs/self-hosting.md) allows "
+                     "writes; report that this step needs it rather than retrying with "
+                     "other flags.")
+
+
+def _index_route() -> str:
+    """How to get a missing index: build it where writes are allowed, else say where."""
+    if toolsets.is_served("tabix_index"):
+        return ("Build it with `samtools faidx|index`, `bcftools index` or `tabix_index`.")
+    return ("Only LIS files that `lis_files` lists as indexed can be read here; an index "
+            "for another file needs " + toolsets.CAPABILITIES["index"][1] + ".")
+
+
 def _open_err(e: Exception, target: str) -> str:
     kind = type(e).__name__
     msg = str(e).strip() or kind
     low = msg.lower()
     if isinstance(e, (OSError, IOError)):
         return (f"error: could not open {target!r}: {msg}. Check the path/URL and that the "
-                "index is present (.fai/.bai/.csi/.tbi — build with `samtools faidx|index`, "
-                "`tabix_index`, or `bcftools index`).")
+                "index is present (.fai/.bai/.csi/.tbi). " + _index_route())
     if isinstance(e, ValueError):
         if "index" in low:
-            return f"error: {msg}. Build the sibling index first (samtools/bcftools/tabix_index)."
+            return f"error: {msg}. The sibling index is missing. " + _index_route()
         return (f"error: {msg}. The contig may not exist in this file, or the region is out "
                 "of range — list contigs with `samtools idxstats`/`bcftools view -h`.")
     return f"error: {kind}: {msg}"
@@ -668,12 +683,15 @@ def _binary_output_request(module_name: str, argv: list) -> str:
 
 
 def _binary_output_error(module_name: str, sub: str, fmt: str) -> str:
-    route = ("Write the text form (drop -O, keep `-o out.vcf`), then call tabix_index "
-             "with preset=vcf — it bgzip-compresses in place and builds the .tbi, "
-             "leaving an indexed file you can region-query."
-             if module_name == "bcftools" else
-             "Write SAM text (drop -b/-C), or use `samtools sort -o out.bam`, which "
-             "writes BAM natively and is not affected.")
+    if module_name != "bcftools":
+        route = ("Write SAM text (drop -b/-C), or use `samtools sort -o out.bam`, which "
+                 "writes BAM natively and is not affected.")
+    elif toolsets.is_served("tabix_index"):
+        route = ("Write the text form (drop -O, keep `-o out.vcf`), then call tabix_index "
+                 "with preset=vcf — it bgzip-compresses in place and builds the .tbi, "
+                 "leaving an indexed file you can region-query.")
+    else:
+        route = "Write the text form (drop -O, keep `-o out.vcf`)."
     return (f"error: `{module_name} {sub}` cannot emit {fmt} through this tool — its "
             f"output is captured as text, which would corrupt the bytes. {route}")
 
@@ -864,8 +882,7 @@ def _dispatch(module_name: str, readset, allow_write: bool, args) -> str:
         what = (f"'{module_name} {argv[0]}' is a write operation" if not not_read else
                 f"'{not_read}' is not a read-only option of `{module_name} {argv[0]}`, "
                 "so this call counts as a write")
-        return (f"error: {what} and writes are disabled. The server must be restarted "
-                "with `legumista mcp --allow-write` to permit it.")
+        return f"error: {what} and writes are disabled on this server. " + _WRITES_ELSEWHERE
     if is_write:
         guarded, err = _guard_argv(argv[1:])
         if err:
@@ -959,7 +976,14 @@ def _tabix_query(args) -> str:
 
 
 # --- write helper: build a bgzip+tabix index -----------------------------------------
-def _tabix_index(args) -> str:
+def _tabix_index(args, allow_write: bool = False) -> str:
+    # bgzips the file to <file>.gz and writes <file>.gz.tbi beside it, replacing any
+    # existing pair (force=True): a write, so it refuses unless the server allows writes.
+    # bio_tools serves it only with writes on; this check keeps the handler itself
+    # fail-closed should it ever be wired up some other way.
+    if not allow_write:
+        return ("error: tabix_index writes a compressed copy and an index, and writes are "
+                "disabled on this server. " + _WRITES_ELSEWHERE)
     pysam, err = _pysam()
     if err:
         return err
@@ -983,11 +1007,13 @@ def _tabix_index(args) -> str:
             f"{os.path.basename(out_path)} (+ {os.path.basename(idx)})")
 
 
-def _mk(name, description, params, sync_fn, *, read_only=True, writes=None):
+def _mk(name, description, params, sync_fn, *, read_only=True, writes=None,
+        open_world=True, destructive=False):
     async def run(a, _f=sync_fn):
         return await asyncio.to_thread(_f, a)
     return Tool(name=name, description=description, parameters=params,
-                read_only=read_only, run=run, writes=writes)
+                read_only=read_only, run=run, writes=writes, open_world=open_world,
+                destructive=destructive)
 
 
 def bio_tools(allow_write: bool = False) -> list:
@@ -995,57 +1021,104 @@ def bio_tools(allow_write: bool = False) -> list:
     write operations at the tool boundary (belt-and-suspenders alongside the permission
     gate, and the sole gate on the MCP server, which has no permission layer).
 
-    It also decides how those three tools are advertised. Without it they cannot write
+    It also decides what is served and how. Without it the dispatchers cannot write
     anything — every write is refused — so they are read-only and say so: clients use
     `readOnlyHint` to decide whether to ask the user before each call, and a prompt for
-    a tool that cannot write is noise. With it they can, and are advertised as such."""
+    a tool that cannot write is noise. `tabix_index` only writes, so without the flag it
+    is not served at all. With the flag the dispatchers and `tabix_index` can write, and
+    are advertised as such, and as destructive: an output option such as `-o`, or
+    `tabix_index` itself, replaces an existing file of the same name."""
+    # Where a file can come from. A server that writes has a workspace the client works
+    # in; a read-only (hosted) one reads URLs only in practice, and saying "workspace"
+    # there invites the model to pass the user's own local paths.
+    where = ("a workspace path or an http(s) URL" if allow_write else
+             "an http(s) URL (this server cannot read the user's own files)")
+
     def args_arr(example):
         return {"args": {"type": "array", "items": {"type": "string"},
                          "description": f"The subcommand, then its options and arguments, "
-                                        f"e.g. {example}. Paths are confined to the "
-                                        "workspace; regions are 1-based."}}
+                                        f"e.g. {example}. Files are "
+                                        + ("workspace paths or http(s) URLs"
+                                           if allow_write else "http(s) URLs")
+                                        + "; regions are 1-based."}}
     path = {"path": {"type": "string",
-                     "description": "An indexed file: a workspace path or http(s) URL, with "
-                                    "its sibling index (.fai/.bai/.csi/.tbi) present."}}
+                     "description": f"An indexed file: {where}, with its sibling index "
+                                    "(.fai/.bai/.csi/.tbi) present."}}
     region = {"region": {"type": "string",
                          "description": "samtools-style region, 1-based inclusive: 'seqid', "
                                         "'seqid:start', or 'seqid:start-end'."}}
-    return [
+    files = (f"A file is {where} whose sibling index exists (lis_files and lis_gene "
+             "give LIS's URLs; a file without an index is not readable here); pass the data file alone, since "
+             "'##idx##' paths are refused. Regions are 1-based, inclusive, the seqid as "
+             "the file names it: LIS contigs are <abbrev>.<strain>.gnmN.<chromosome>, "
+             "the chromosome as that assembly names it (Gm12, Chr01 or chr5). "
+             "Coordinates belong to one assembly: never compare them across assemblies. "
+             "If the reply says pysam is absent, the tool is unavailable on this server: "
+             "do not retry.")
+    if allow_write:
+        def writes_note(ops, binary):
+            return ("Read subcommands always work, and this server also writes into its "
+                    f"workspace: {ops}, an output option (-o, view -U, fastq -1, …) or "
+                    "any option outside a read subcommand's allowlist. A file of the same "
+                    f"name is replaced, so give each output a new name. {binary}")
+    else:
+        def writes_note(ops, binary):
+            return ("Read subcommands work. This server does not write files: "
+                    f"{ops}, an output option (-o, view -U, fastq -1, …) or any option "
+                    "outside a read subcommand's allowlist is refused. On 'writes are "
+                    "disabled', report that the step needs Legumista run locally with "
+                    "write access rather than retrying with other flags.")
+    tools = [
         _mk("samtools",
             "Any samtools subcommand on SAM/BAM/CRAM/FASTA, as an argv list; stdout "
-            "comes back. Read subcommands work; anything that writes a file needs a "
-            "server started with write access.",
+            "comes back. Read the header first, for contig and sample names: "
+            "['view','-H',<bam>]; then, for example, ['view','-c',<bam>,<region>] or "
+            "['coverage','-r',<region>,<bam>]. " + files + " "
+            + writes_note("sort, index, markdup",
+                          "Binary output (-b, -C) cannot come back as text: use "
+                          "`samtools sort -o out.bam`."),
             {"type": "object",
              "properties": args_arr('["view","-c","reads.bam","<contig>:<start>-<end>"]'),
              "required": ["args"]},
             lambda a: _dispatch("samtools", _SAM_READ, allow_write, a),
-            read_only=not allow_write, writes=_mk_writes(_SAM_READ)),
+            read_only=not allow_write, writes=_mk_writes(_SAM_READ), destructive=True),
         _mk("bcftools",
             "Any bcftools subcommand on VCF/BCF, as an argv list; stdout comes back. "
-            "Read subcommands work; anything that writes a file needs a server started "
-            "with write access.",
+            "Read the header first, for contig and sample names: ['view','-h',<vcf>]; "
+            "then, for example, ['query','-f','%CHROM\\t%POS\\t%REF\\t%ALT\\n','-r',"
+            "<region>,<vcf>]. " + files + " "
+            + writes_note("call, norm, index",
+                          "Binary output (-O b/z) cannot come back as text: write the "
+                          "text form with -o, then index it with tabix_index."),
             {"type": "object",
              "properties": args_arr('["view","-H","-r","<contig>:<start>-<end>",'
                                     '"variants.vcf.gz"]'),
              "required": ["args"]},
             lambda a: _dispatch("bcftools", _BCF_READ, allow_write, a),
-            read_only=not allow_write, writes=_mk_writes(_BCF_READ)),
+            read_only=not allow_write, writes=_mk_writes(_BCF_READ), destructive=True),
         _mk("fasta_fetch",
-            "A sequence, or part of one, from an indexed FASTA; read-only, at most "
-            f"{MAX_SEQ:,} bp per call.",
+            "A sequence, or part of one, from an indexed FASTA (a .fai beside it); "
+            f"read-only, at most {MAX_SEQ:,} bp per call. region may be a whole "
+            "sequence name, such as a protein's model name in an LIS protein or CDS "
+            "FASTA, which are indexed by model name. " + files,
             {"type": "object", "properties": {**path, **region},
              "required": ["path", "region"]}, _fasta_fetch),
         _mk("tabix_query",
             "Lines of a bgzip+tabix file (GFF, BED, VCF, …) over a region; with no "
-            "region, its indexed contigs.",
+            "region, its indexed contigs. " + files,
             {"type": "object",
              "properties": {**path, **region,
                             "max_records": {"type": "integer",
                                             "description": f"Row cap (1–{MAX_RECORDS})."}},
              "required": ["path"]}, _tabix_query),
+    ]
+    if not allow_write:
+        return tools
+    tools.append(
         _mk("tabix_index",
-            "bgzip and tabix-index a file so it becomes region-readable. Writes: needs "
-            "a server started with write access.",
+            "bgzip and tabix-index a workspace file so it becomes region-readable by "
+            "tabix_query, bcftools or samtools. Writes <file>.gz and <file>.gz.tbi beside "
+            "it, replacing any existing pair; the original is kept.",
             {"type": "object",
              "properties": {"path": {"type": "string",
                                      "description": "The file to compress and index: a "
@@ -1054,6 +1127,7 @@ def bio_tools(allow_write: bool = False) -> list:
                                        "enum": ["gff", "bed", "vcf", "sam", "psltbl"],
                                        "description": "Column layout of the file: gff, "
                                                       "bed, vcf, sam or psltbl."}},
-             "required": ["path", "preset"]}, _tabix_index,
-            read_only=not allow_write, writes=lambda a: True),
-    ]
+             "required": ["path", "preset"]},
+            lambda a: _tabix_index(a, allow_write),
+            read_only=False, writes=lambda a: True, open_world=False, destructive=True))
+    return tools

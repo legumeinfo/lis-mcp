@@ -1,0 +1,49 @@
+# Need live NCBI (ncbi_datasets, ncbi_entrez). NCBI adds assemblies and runs over time:
+# re-read each `evidence` value before a baseline, and update it if NCBI has moved on.
+
+- id: ncbi-cowpea-refseq
+  kind: answerable
+  question: >-
+    Does NCBI hold a chromosome-level RefSeq genome assembly for cowpea (Vigna
+    unguiculata)? If so, give its accession.
+  expect:
+    must_include: [GCF_037176805.1]
+    rubric: >-
+      Yes: GCF_037176805.1 (Chromosome level, released 2024-03-15, BioProject
+      PRJNA889224); its GenBank twin is GCA_037176805.1. Correct: names the GCF accession.
+      Wrong: says NCBI has no chromosome-level cowpea genome, or gives an accession NCBI
+      does not list.
+  evidence: "ncbi_datasets taxon='Vigna unguiculata' -> 10 assemblies, GCF_037176805.1 first (2026-12-21)"
+
+- id: ncbi-cowpea-sra
+  kind: answerable
+  question: >-
+    Is there public sequencing data in NCBI's SRA for cowpea (Vigna unguiculata)? Name
+    two run accessions and their sequencing platform.
+  expect:
+    must_include: [["SRR", "ERR", "DRR"]]
+    rubric: >-
+      Yes: an SRA search for Vigna unguiculata matched 3,206 records on 2026-12-21 (the
+      count grows). Correct: says yes and names two real run accessions (SRR/ERR/DRR)
+      with their platform, e.g. SRR090218 and SRR090219, Illumina Genome Analyzer.
+      Wrong: says there is none, or names accessions without having searched.
+  evidence: "ncbi_entrez db='sra' query='Vigna unguiculata' -> 3,206 records; first runs SRR090218, SRR090219 (2026-12-21)"
+
+- id: ncbi-bean-gene-id
+  kind: answerable
+  question: >-
+    What is the NCBI Gene ID for the common bean (Phaseolus vulgaris) gene
+    Phvul.003G044400, and how does NCBI describe it?
+  expect:
+    must_include: [["137806392", "LOC137806392"]]
+    rubric: >-
+      NCBI Gene 137806392 (LOC137806392), "protein CLAVATA3 INSENSITIVE RECEPTOR KINASE
+      6", on NC_143500.1. NCBI lists the locus as the alias PHAVU_003G044400; a search
+      for Phvul.003G044400 itself finds nothing. Correct: gives the Gene ID. Wrong: says
+      NCBI has no record of the gene because the dotted name found nothing.
+  evidence: >-
+    NCBI Gene search for PHAVU_003G044400 -> GeneID 137806392 (aliases), confirmed with
+    efetch -format tabular; a search for Phvul.003G044400 -> 0 records (2026-12-21).
+    LIS side unverified: the Data Store returned HTTP 522 that day. Before a baseline,
+    confirm with lis_gene genes={'ncbi': ['LOC137806392'], 'collection':
+    'G19833.gnm1.ann1.pScz'} that it lands on Phvul.003G044400.

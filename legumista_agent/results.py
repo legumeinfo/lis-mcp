@@ -33,7 +33,7 @@ def fail(text: str) -> ToolOutput:
 # Prefixes the existing string-returning tools already use for failures:
 #   "error: ..."            every Python tool
 #   "[exit 1] ..."          tools_native._run_cli
-#   "[esearch exit 1] ..."  tools_native._cli_raw / _cli_raw_bytes / _edirect
+#   "[esearch exit 1] ..."  tools_native._cli_raw / _esearch
 #   "[samtools error] ..."  tools_pysam._dispatch
 _LEGACY_ERROR = re.compile(r"^(error:|\[exit -?\d+\]|\[[\w.-]+ exit -?\d+\]|\[(samtools|bcftools) error\])")
 

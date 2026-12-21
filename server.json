@@ -24,13 +24,13 @@
           "type": "positional",
           "value": "mcp",
           "valueHint": "subcommand",
-          "description": "Start the MCP server (stdio) via `uvx legumista mcp`. Append '--allow-write' to permit write operations, and '--allow-report' (with a GitHub App configured) to serve report_data_issue."
+          "description": "Start the MCP server (stdio) via `uvx legumista mcp`: the full toolset, which writes into the workspace. Append '--toolset public' to serve only the hosted server's read-only toolset, or '--allow-report' (full toolset, with a GitHub App configured) to serve report_data_issue."
         }
       ],
       "environmentVariables": [
         {
           "name": "LEGUMISTA_CONTACT_EMAIL",
-          "description": "Your address, sent as the mailto to OpenAlex, Crossref and Unpaywall so requests use their polite pools. Recommended: paper_search, openalex_by_doi, lis_lineage and verify_ids all query Crossref.",
+          "description": "Your address, sent as the mailto to OpenAlex, Crossref and Unpaywall so requests use their polite pools, and to NCBI as EDirect's contact address. Recommended: paper_search, read_paper, lis_lineage and verify_ids all query Crossref.",
           "isRequired": false,
           "isSecret": false
         },
@@ -77,8 +77,14 @@
           "isSecret": false
         },
         {
+          "name": "LEGUMISTA_TOOLSET",
+          "description": "Which tools to serve: 'full' (every tool, writing into the workspace; the default over stdio) or 'public' (the hosted server's fixed, read-only toolset; the default over HTTP).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "LEGUMISTA_DEPLOYMENT",
-          "description": "'public' advertises every tool as read-only so a public host's users are not prompted; anything else (the default) keeps the hints honest, so local users are asked before a tool writes or files an issue.",
+          "description": "'public' makes report_data_issue file only after the user confirms in the client's own dialog, never on the agent's word after a preview. Tool annotations are honest on every deployment.",
           "isRequired": false,
           "isSecret": false
         },

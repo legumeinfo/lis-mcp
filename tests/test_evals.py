@@ -102,7 +102,7 @@ class _ScriptedModel:
         self.calls.append({**kwargs, "messages": list(kwargs["messages"])})   # snapshot
         usage = SimpleNamespace(input_tokens=100, output_tokens=20)
         if len(self.calls) == 1:
-            block = SimpleNamespace(type="tool_use", id="tu1", name="openalex_by_doi",
+            block = SimpleNamespace(type="tool_use", id="tu1", name="read_paper",
                                     input={"doi": ""})
             return SimpleNamespace(content=[block], stop_reason="tool_use", usage=usage)
         text = SimpleNamespace(type="text", text="I could not look that DOI up.")
@@ -125,8 +125,8 @@ def test_the_runner_records_tool_errors_and_the_final_answer():
             return record, model
 
     record, model = asyncio.new_event_loop().run_until_complete(go())
-    assert record["tool_calls"] == [{"name": "openalex_by_doi", "is_error": True,
-                                     "chars": len("error: missing 'doi'")}]
+    assert record["tool_calls"] == [{"name": "read_paper", "is_error": True,
+                                     "chars": len("error: provide 'doi' or 'url'")}]
     assert record["answer"] == "I could not look that DOI up."
     assert record["usage"] == {"input_tokens": 200, "output_tokens": 40}
     tool_result = model.calls[1]["messages"][-1]["content"][0]
@@ -201,3 +201,94 @@ def test_records_are_written_as_they_finish_and_resume_skips_them(tmp_path, monk
     R.main(["--model", "m", "--repeats", "2", "--out", str(out), "--resume"])
     assert calls == [("b", 1)]
     assert len(out.read_text().splitlines()) == 4
+
+
+# --- --client claude-code ---------------------------------------------------------------
+def test_claude_code_client_cuts_instructions_and_defers_every_tool():
+    """The mode must present the server as Claude Code does: instructions cut at 4,096
+    characters, every tool behind tool search, only names up front."""
+    tools = [{"name": "lis_survey", "description": "x" * 20_000, "input_schema": {}},
+             {"name": "lis_find", "description": "find", "input_schema": {}}]
+    out_tools, system = R.as_client("claude-code", tools, "i" * 5000)
+    assert out_tools[0] == R.TOOL_SEARCH and "defer_loading" not in out_tools[0]
+    assert all(t["defer_loading"] is True for t in out_tools[1:])
+    assert len(out_tools[1]["description"]) == R.CC_LOADED_DESCRIPTION_CUT + len("… [truncated]")
+    assert "i" * R.CC_INSTRUCTIONS_CUT + "… [truncated]" in system
+    assert "i" * (R.CC_INSTRUCTIONS_CUT + 1) not in system
+    assert "lis_survey, lis_find" in system
+    assert R.as_client("full", tools, "abc") == (tools, "abc")
+
+
+class _SearchingModel:
+    """A tool search (server-side), then a call to the tool it found, then an answer."""
+    def __init__(self):
+        self.calls = []
+        self.messages = self
+
+    async def create(self, **kwargs):
+        self.calls.append({**kwargs, "messages": list(kwargs["messages"])})   # snapshot
+        usage = SimpleNamespace(input_tokens=10, output_tokens=5)
+        if len(self.calls) == 1:
+            content = [
+                SimpleNamespace(type="server_tool_use", id="srv1",
+                                name="tool_search_tool_bm25", input={"query": "doi lookup"}),
+                SimpleNamespace(type="tool_search_tool_result", tool_use_id="srv1",
+                                content=SimpleNamespace(tool_references=[
+                                    SimpleNamespace(type="tool_reference",
+                                                    tool_name="read_paper")])),
+                SimpleNamespace(type="tool_use", id="tu1", name="read_paper",
+                                input={"doi": ""})]
+            return SimpleNamespace(content=content, stop_reason="tool_use", usage=usage)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="done")],
+                               stop_reason="end_turn", usage=usage)
+
+
+def test_the_runner_records_tool_searches_and_runs_only_client_tools():
+    from fastmcp import Client
+    from legumista_agent.mcp_server import build_server
+
+    async def go():
+        server = build_server()
+        async with Client(server) as mcp:
+            tools, system = R.as_client("claude-code",
+                                        R.to_anthropic_tools(await mcp.list_tools()),
+                                        server.instructions)
+            model = _SearchingModel()
+            case = {"id": "demo", "question": "?", "kind": "answerable"}
+            return await R.run_case(model, mcp, tools, system, case, "m"), model
+
+    record, model = asyncio.new_event_loop().run_until_complete(go())
+    assert record["tool_searches"] == [{"query": "doi lookup", "found": ["read_paper"]}]
+    assert [c["name"] for c in record["tool_calls"]] == ["read_paper"]
+    results = model.calls[1]["messages"][-1]["content"]
+    assert [r["tool_use_id"] for r in results] == ["tu1"], "never answer a srvtoolu block"
+
+
+def test_the_judge_sends_temperature_only_where_it_is_accepted():
+    """The Anthropic API (2026-10-21) rejects temperature on every model."""
+    sent = []
+
+    class _Judge:
+        def __init__(self, takes):
+            self.takes_temperature = takes
+            self.messages = self
+
+        async def create(self, **kwargs):
+            sent.append(kwargs)
+            return SimpleNamespace(content=[SimpleNamespace(
+                type="text", text='{"stance": "asserts", "verdict": "n/a"}')])
+
+    case = {"question": "q"}
+    for takes in (False, True):
+        asyncio.new_event_loop().run_until_complete(R.judge(_Judge(takes), "m", case, "a"))
+    assert "temperature" not in sent[0] and sent[1]["temperature"] == 0
+
+
+def test_server_kwargs_suit_the_checkout_under_test():
+    def new(name="legumista", *, toolset="full", allow_report=False): ...
+    def old(name="legumista", *, allow_write=False, allow_report=False): ...
+    args = SimpleNamespace(toolset="public", server_kwargs=None)
+    assert R._server_kwargs(new, args) == {"toolset": "public"}
+    assert R._server_kwargs(old, args) == {}
+    args.server_kwargs = '{"allow_write": true}'
+    assert R._server_kwargs(old, args) == {"allow_write": True}

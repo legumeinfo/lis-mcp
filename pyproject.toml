@@ -25,11 +25,10 @@ classifiers = [
     "Intended Audience :: Science/Research",
 ]
 # `pip install legumista` gives the whole server. The LIS, literature, InterMine and
-# OpenAlex tools are stdlib-only; the `ncbi_datasets`/`edirect` tools shell out to the
-# NCBI CLIs if installed (optional — they report cleanly when absent).
+# OpenAlex tools are stdlib-only; the `ncbi_datasets`/`ncbi_entrez` tools shell out to
+# the NCBI CLIs, and are served only where those are installed.
 dependencies = [
     "typer>=0.12",     # <0.12 breaks with Click >=8.2 help rendering
-    "ddgs>=6",         # keyless web search (web_search tool)
     "pypdf>=4",        # OA full-text extraction (read_paper tool)
     "fastmcp>=4.2.7,<5", # the server; 4.2.7 brings mcp>=2.3, whose HTTP sessions are freed on DELETE and can idle out (mcp_server.http_options)
     "pysam>=0.22",     # htslib bindings for the samtools/bcftools/tabix tools

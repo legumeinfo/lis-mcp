@@ -622,7 +622,16 @@ def report_tools(allow_report: bool = False) -> list:
         name="report_data_issue",
         description=(
             "File a defect a curator would fix in LIS Data Store or mine data as a "
-            "GitHub issue. The server re-reads the named field and refuses if it "
-            "differs from what you observed; the user confirms before anything is "
-            "filed. Not for missing files, CDS notes or site configuration."),
+            "GitHub issue: a README that does not parse or names the wrong "
+            "collection, a field that contradicts its siblings, a typo'd identifier, a "
+            "mine record that contradicts the store. Not for missing files, CDS notes, "
+            "site or browser configuration, or suspicions. Give one subject (a "
+            "collection, or <mine>/<Class>/<primaryIdentifier>), one field (readme, "
+            "readme.<key>, catalog.<key>, or a mine attribute) and the value you "
+            "observed: the server re-reads the field and refuses if it differs, so "
+            "quote exactly. summary is the issue title; expected and reason are shown "
+            "as unverified. The user confirms before anything is filed: the server "
+            "asks them, or you get a PREVIEW to show them and call again with confirm "
+            "only after they agree. Never confirm on their behalf. A duplicate returns "
+            "the existing issue."),
         parameters=params, read_only=False, run=_report)]

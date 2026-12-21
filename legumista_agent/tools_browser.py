@@ -668,16 +668,24 @@ def browser_tools() -> list:
     return [Tool(
         name="jbrowse_link",
         description=(
-            "A link that opens genes or a region in an LIS JBrowse 2 instance (gene "
-            "models, genes highlighted or as their own track), or a dotplot of two "
-            "genomes. Builds a URL only; says when no instance serves the assembly."),
+            "Genome browser link: opens genes or a region in an LIS JBrowse 2 instance: "
+            "the gene models track with the genes highlighted, mark='features' for an inline "
+            "track, or view='dotplot' with compare for two genomes. Track and assembly "
+            "names come from the catalog's record of each instance (instance picks one; "
+            "all-genera first), so 'no instance serves X (checked: …)' is a finding. "
+            "Builds a URL only and reads no data: give the user the link."),
         parameters=params, read_only=True, run=run),
         Tool(
         name="gcv_link",
         description=(
-            f"A link that opens genes in LIS's Genome Context Viewer: each gene (up to "
-            f"{MAX_GCV_GENES}) as a query track with its neighbors, beside similar "
-            "contexts GCV finds in other genomes by gene family, with macro-synteny, "
-            "and optionally a publication figure. Builds a URL only; says which GCV "
-            "sources hold the annotation, or that it could not check."),
+            f"Genome context and microsynteny link: opens genes in LIS's Genome Context "
+            f"Viewer, each gene (up to "
+            f"{MAX_GCV_GENES}) as a query track with neighbors either side, aligned to "
+            "similar contexts in other genomes by gene family, with macro-synteny. GCV "
+            "takes genes, not coordinates: a region selector picks them. GCV is one "
+            "viewer over many sources (glycine, lis, lis-fam3, …), each with its own "
+            "gene-family base, and compares only within one base; the reply names the "
+            "sources the catalog says hold the annotation (NOT CHECKED without a "
+            "record), and source picks one. figure=true opens a publication figure of "
+            "the view. Builds a URL only and reads no data."),
         parameters=gcv_params, read_only=True, run=run_gcv)]

@@ -133,22 +133,47 @@ def test_a_csi_only_table_is_read(fixtures):
     assert "1 contig(s)" in P._tabix_query({"path": "long.gff3.gz"})
 
 
-def test_tabix_index_is_write_gated(fixtures):
-    # bio_tools wires allow_write into the tool; the handler itself must fail closed
-    tools = {t.name: t for t in P.bio_tools(allow_write=False)}
-    # tabix_index always classifies as a write
-    assert tools["tabix_index"].writes({}) is True
+def test_tabix_index_is_served_only_with_write_access(fixtures):
+    """tabix_index only writes, so the public toolset does not serve it."""
+    off = {t.name for t in P.bio_tools(allow_write=False)}
+    on = {t.name: t for t in P.bio_tools(allow_write=True)}
+    assert "tabix_index" not in off
+    tool = on["tabix_index"]
+    assert tool.writes({}) is True
+    assert (tool.read_only, tool.destructive, tool.open_world) == (False, True, False)
+
+
+def test_tabix_index_handler_refuses_without_write_access(fixtures):
+    """The handler fails closed on its own. It used to bgzip and index regardless of
+    --allow-write, and force=True replaced an existing index: reproduce that case."""
+    bed = fixtures / "regions.bed"
+    bed.write_text("chr1\t10\t20\tA\n")
+    stale = fixtures / "regions.bed.gz.tbi"
+    stale.write_bytes(b"pre-existing")
+    out = P._tabix_index({"path": "regions.bed", "preset": "bed"}, allow_write=False)
+    assert out.startswith("error:") and "writes are disabled" in out
+    assert not (fixtures / "regions.bed.gz").exists()
+    assert stale.read_bytes() == b"pre-existing"
+    assert P._tabix_index({"path": "regions.bed", "preset": "bed"}).startswith("error:")
+
+
+def test_tabix_index_writes_with_write_access(fixtures):
+    bed = fixtures / "regions.bed"
+    bed.write_text("chr1\t10\t20\tA\n")
+    out = P._tabix_index({"path": "regions.bed", "preset": "bed"}, allow_write=True)
+    assert out.startswith("indexed regions.bed"), out
+    assert (fixtures / "regions.bed.gz.tbi").exists() and bed.exists()
 
 
 def test_write_capable_tools_are_read_only_exactly_when_writes_are_off():
     """`read_only` becomes the MCP readOnlyHint, which clients use to decide whether to
-    ask before each call. Without --allow-write these tools cannot write, so prompting
+    ask before each call. In the public toolset these tools cannot write, so prompting
     for them is noise; with it they can, and must be advertised as such."""
-    names = ("samtools", "bcftools", "tabix_index")
+    names = ("samtools", "bcftools")
     off = {t.name: t for t in P.bio_tools(allow_write=False)}
     on = {t.name: t for t in P.bio_tools(allow_write=True)}
     assert all(off[n].read_only is True for n in names)
-    assert all(on[n].read_only is False for n in names)
+    assert all(on[n].read_only is False for n in names + ("tabix_index",))
     # The per-call classifier is unchanged: it is what refuses a write when writes are off.
     assert off["samtools"].writes({"args": ["sort", "-o", "x.bam", "y.bam"]}) is True
 
@@ -324,7 +349,8 @@ def test_derived_file_can_be_indexed_and_queried(fixtures):
     This is what keeps binary output unnecessary rather than merely forbidden."""
     assert "wrote" in _bcf(["view", "-o", "derived.vcf", "variants.vcf.gz"],
                            allow_write=True)
-    assert "indexed" in P._tabix_index({"path": "derived.vcf", "preset": "vcf"})
+    assert "indexed" in P._tabix_index({"path": "derived.vcf", "preset": "vcf"},
+                                       allow_write=True)
     out = P._tabix_query({"path": "derived.vcf.gz", "region": "chr1:20-30"})
     assert "1 record(s)" in out and "chr1\t25" in out
 

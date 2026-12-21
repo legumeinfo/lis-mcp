@@ -50,13 +50,12 @@ def test_dockerfile_smoke_check_names_only_tools_that_exist():
     import re
     from legumista_agent.tools_catalog import catalog_tools
     from legumista_agent.tools_lis import lis_tools
-    from legumista_agent.tools_local import local_read_tools
     from legumista_agent.tools_mine import mine_tools
     from legumista_agent.tools_native import native_tools
     from legumista_agent.tools_pysam import bio_tools
     from legumista_agent.tools_verify import verify_tools
 
-    served = {t.name for t in (local_read_tools() + native_tools() + lis_tools()
+    served = {t.name for t in (native_tools() + lis_tools()
                                + mine_tools() + catalog_tools() + bio_tools()
                                + verify_tools())}
     text = (ROOT / "Dockerfile").read_text()

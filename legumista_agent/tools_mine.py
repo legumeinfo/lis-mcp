@@ -926,6 +926,7 @@ def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
             only = [(f.mine, sum(1 for _r, held in items if held == {f.mine})) for f in ok]
             line += (f". Merged: {len(items):,} distinct row(s): {both:,} in both"
                      + "".join(f", {n:,} {m} only" for m, n in only))
+            line += ". The mines differ: name the mine with any count."
         head.append(line)
     head += list(head_extra)
 
@@ -2339,10 +2340,69 @@ _TAXON_ARG = {
 }
 
 
+# What every merged mine tool needs the model to do, placed right after the tool's first
+# sentence so it is read before the detail: pass taxon (the most common miss: without it
+# only legumemine answers), and report each mine. The reply explains its own markers
+# (sources —, PARTIAL RESULTS, INCOMPLETE, STILL FETCHING), so they are not glossed here.
+_TAXON_NOTE = (
+    "Give taxon for one species or genus: it adds that genus's mine, where most locus "
+    "names live (else only legumemine answers). Report what each mine holds; PARTIAL "
+    "RESULTS means a mine failed: unverified, not absent.")
+# Which mine holds what, only on the tools it concerns. The ID spelling note goes only on
+# the tools whose rows list genus-mine IDs: a per-gene reply already says "<mine> spells
+# <gene> as <ID>" when a mine spells the gene it was given differently.
+_ID_SPELLING_NOTE = (
+    "A genus mine may spell gene IDs differently (ArachisMine writes …annN.<rest> for the "
+    "Data Store's …annN.<Prefix>.<rest>).")
+_EXPRESSION_NOTE = (
+    "Expression is in legumemine and most genus mines, but not lupinusmine, "
+    "aeschynomenemine or lensmine.")
+_SYMBOL_NOTE = ("Curated symbols are in legumemine and, of the genus mines, only "
+                "glycinemine.")
+_BREEDING_NOTE = ("legumemine spans every legume but holds no QTL, GWAS or markers; those "
+                  "are in genus mines.")
+# Per-gene tools also say which empty result they mean.
+_PER_GENE_NOTE = (
+    "A bare gene name matches every assembly that has it: read the assembly column and "
+    "pass assembly to pick one. 'no gene matching X' means a wrong ID, assembly or "
+    "species; 'X exists … but has no <kind> there' is a real absence for that gene.")
+# The breeding tools: genus mines only.
+_GENUS_ONLY_NOTE = (
+    "Needs taxon: QTL, GWAS and marker data exist only in genus mines (arachismine, "
+    "glycinemine, phaseolusmine, vignamine). A species with no mine is reported as such; "
+    "its data, if any, is in the Data Store (lis_find). PARTIAL RESULTS means a mine "
+    "failed: unverified, not absent.")
+# (after the first sentence, at the end) for each tool; the default is a per-gene tool.
+_GENE_NOTES = ((_TAXON_NOTE,), (_PER_GENE_NOTE,))
+_DESCRIPTION_NOTES = {
+    "mine_trait_qtls": ((), (_GENUS_ONLY_NOTE,)),
+    "mine_trait_gwas": ((), (_GENUS_ONLY_NOTE,)),
+    "mine_marker_position": ((), (_GENUS_ONLY_NOTE,)),
+    "mine_search": ((_TAXON_NOTE,), (_BREEDING_NOTE, _ID_SPELLING_NOTE)),
+    "mine_gene_search": ((_TAXON_NOTE,), (_ID_SPELLING_NOTE,)),
+    "mine_gene_symbol": ((_TAXON_NOTE,), (_SYMBOL_NOTE, _ID_SPELLING_NOTE)),
+    "mine_gene_expression": ((_TAXON_NOTE,), (_PER_GENE_NOTE, _EXPRESSION_NOTE)),
+}
+
+
+def _with_notes(description, early, late):
+    """The tool's first sentence, then the early notes, its own detail, the late notes."""
+    cut = description.find(". ")
+    first, rest = ((description[:cut + 1], description[cut + 2:]) if cut >= 0
+                   else (description, ""))
+    return " ".join(x for x in (first, *early, rest, *late) if x)
+
+
 def _mk(name, description, props, sync_fn, required=("gene",)):
+    early, late = _DESCRIPTION_NOTES.get(name, _GENE_NOTES)
+    description = _with_notes(description, early, late)
+
     async def run(a, _f=sync_fn):
         return await asyncio.to_thread(_f, a)
+    # Every mine tool queries only the LIS mines (and, to resolve ids, the Data Store),
+    # so all are closed-world: MCP openWorldHint false.
     return Tool(name=name, description=description, read_only=True, run=run,
+                open_world=False,
                 parameters={"type": "object", "properties": props,
                             "required": list(required), "additionalProperties": False})
 
@@ -2364,22 +2424,29 @@ def mine_tools() -> list:
             {**_GENE_ARG, **_ASSEMBLY_ARGS}, _gene_ontology),
         _mk("mine_gene_expression",
             "A gene's expression values across samples, highest first: sample, its "
-            "description, the study, and that study's unit. Compare values only within "
-            "one study ('source' restricts to one). Capped, with the total.",
+            "description, the study, and that study's unit. Each study carries one "
+            "unit, set by how LIS processed it, which can differ from the original "
+            "paper: compare values only within one study ('source' restricts to one). "
+            "Capped, with the total.",
             {**_GENE_ARG,
              "source": {"type": "string",
                         "description": "Restrict to one expression study (the source "
                                        "identifier shown in a previous result)."}},
             _gene_expression),
         _mk("mine_gene_symbol",
-            "A gene name (symbol, locus name, synonym) to its gene IDs. Every route "
-            "runs: symbol records (the catalog's curated symbols, species-prefixed, and "
-            "every mine's, with full name, synopsis and DOIs); the mines' identifier "
-            "lookup (IDs, names, synonyms, as a mine's list upload matches them); and, "
-            "with a species taxon, the name with that species' symbol prefix. The reply "
-            "opens with each gene found, the routes behind it, and the same gene on its "
-            "strain's other annotations. The other gene tools match identifiers, not "
-            "names.",
+            "A legume gene name (symbol, locus name, synonym) to its gene IDs; the other "
+            "gene "
+            "tools match identifiers, not names. Every route runs: symbol records "
+            "(the catalog's curated symbols, species-prefixed, and every mine's, with "
+            "full name, synopsis and DOIs); the mines' identifier lookup (IDs, names, "
+            "synonyms, as a mine's list upload matches them); and, with a species "
+            "taxon, the name with that species' symbol prefix. The reply opens with "
+            "each gene found and the routes behind it, and places each on its strain's "
+            "other annotations (same name or synonym file), since a synonym may sit "
+            "on one assembly only. A synonym is not a curated assignment: a gene "
+            "reached by a synonym alone is shown with any symbol it carries under "
+            "another name, so the two can be weighed. Longer symbols holding the name "
+            "as a part (GmPHT1-4 for GmPHT1) are listed apart.",
             {"symbol": {"type": "string",
                         "description": "Gene symbol or other gene name, as written. "
                                        "Case-insensitive, exact."},
@@ -2387,11 +2454,11 @@ def mine_tools() -> list:
              **_PAGE_ARGS},
             _gene_symbol, required=("symbol",)),
         _mk("mine_gene_family_members",
-            "A gene family's members across legumes, given a gene or a family, from "
-            "legumemine and, for one genus, that genus's own mine, merged. taxon keeps "
-            "one species' or genus's members, member_assembly/member_annotation one "
-            "genome; assembly/annotation pick the gene's own copy. Members are "
-            "homologs, paralogs included: not an orthology call.",
+            "A gene family's members across legumes, given a gene or a family. taxon "
+            "keeps one species' or genus's members, member_assembly/member_annotation "
+            "one genome's; assembly/annotation pick the gene's own copy. Members are "
+            "homologs, paralogs included: not an orthology call. For one annotation's "
+            "members with loci, a family selector in lis_gene is faster.",
             {"gene": {"type": "string", "description": "Gene ID, bare or fully qualified."},
              "family": {"type": "string",
                         "description": "Gene family identifier (legume.fam3 or legfed_v1_0), as "
@@ -2410,12 +2477,16 @@ def mine_tools() -> list:
              **_ASSEMBLY_ARGS},
             _gene_family_members, required=()),
         _mk("mine_gene_search",
-            "Genes, or with search='families' gene families, whose description "
-            "contains a phrase as a substring, so it also matches inside longer words "
-            "(a '-like' form included): the way from a function to genes. Answers from "
-            "legumemine and, for one genus, its own mine, merged. Descriptions only, "
-            "never IDs. Descriptions are transferred from homologs, so a hit is a "
-            "candidate, and close paralogs share them.",
+            "From a function to genes: genes, or with search='families' gene families, "
+            "whose description contains a phrase as a substring, so it also matches "
+            "inside longer words (a '-like' form included). Use full product names, "
+            "not abbreviations; the reply names the longer words a phrase occurs only "
+            "inside ('CDT1' for 'Dt1'), with row counts, without judging them. With "
+            "taxon, families are those with members in it; families come largest "
+            "first. Descriptions only, never IDs: a gene name that no description "
+            "holds as a whole word gets a pointer to mine_gene_symbol. Descriptions "
+            "are transferred from homologs, so a hit is a candidate, and close "
+            "paralogs share them.",
             {"query": {"type": "string",
                        "description": "Description text, matched case-insensitively as a "
                                       "substring. Use full "
@@ -2428,11 +2499,11 @@ def mine_tools() -> list:
         _mk("mine_search",
             "A mine's own keyword search, as its search box runs it: whole words in "
             "every indexed class and field (genes, proteins, families, QTL, ontology "
-            "terms…), so a phrase does not match inside a longer word, as "
-            "mine_gene_search's substring match does. "
-            "Runs in legumemine and, for one species or genus, its own mine, each in "
-            "full, merged; gives each mine's total and counts by category and organism, "
-            "as a mine's results page does. category narrows to one category.",
+            "terms…), with quoted phrases, OR, AND NOT and a trailing *. A phrase does "
+            "not match inside a longer word, so its counts differ from "
+            "mine_gene_search's substring match. Gives each mine's total and counts by "
+            "category and organism, as a mine's results page does; category narrows "
+            "to one of them.",
             {"query": {"type": "string",
                        "description": "Keywords: a quoted phrase, OR, AND NOT, or a "
                                       "trailing *."},
@@ -2443,8 +2514,11 @@ def mine_tools() -> list:
              **_PAGE_ARGS},
             _keyword_search, required=("query",)),
         _mk("mine_trait_qtls",
-            "QTLs mapped for a trait: QTL, linkage group, LOD, marker R2, study. Needs "
-            "taxon: QTL data lives only in genus mines.",
+            "QTLs mapped for a legume trait (yield, seed protein, flowering…): QTL, "
+            "linkage group, LOD, marker R2, study, with "
+            "each linkage group placed on chromosomes by its markers. A trait that "
+            "matches nothing lists the mine's trait names that share a word with it, "
+            "and the most common ones.",
             {"trait": {"type": "string",
                        "description": "Trait name or part of one, matched as a "
                                       "substring of the mine's trait names; a miss "
@@ -2453,14 +2527,15 @@ def mine_tools() -> list:
         _mk("mine_trait_gwas",
             "GWAS associations for a trait, most significant first: marker, p-value, "
             "study. Study ids match Data Store gwas collections, which lis_files "
-            "reads. Needs taxon.",
+            "reads. A trait that matches nothing lists the mine's trait names that "
+            "share a word with it, and the most common ones.",
             {"trait": {"type": "string",
                        "description": "Trait name or part of one, matched as a "
                                       "substring; a miss lists the mine's trait names."},
              **_TAXON_ARG}, _trait_gwas, required=("trait",)),
         _mk("mine_marker_position",
             "A marker's physical position on each assembly that carries it; positions "
-            "differ between assemblies. Needs taxon.",
+            "differ between assemblies.",
             {"marker": {"type": "string",
                         "description": "Marker name as the mine lists it."},
              **_TAXON_ARG}, _marker_position, required=("marker",)),

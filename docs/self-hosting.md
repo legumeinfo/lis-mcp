@@ -18,8 +18,8 @@ the [README](../README.md)). Run your own if you want to:
   `legumista-interop` branch of `legumeinfo/microservices` and set
   `LEGUMISTA_DSCENSOR_PATH` to its `dscensor/` directory. The container image includes
   it.
-- **NCBI's `datasets` and EDirect** on `PATH`, for `ncbi_datasets`,
-  `ncbi_assembly_status`, `sra_runs` and `edirect`. They are optional. An `NCBI_API_KEY`
+- **NCBI's `datasets` and EDirect** on `PATH`, for `ncbi_datasets` and `ncbi_entrez`.
+  They are optional: each tool is served only where its programs are found. An `NCBI_API_KEY`
   raises the Entrez rate limit from 3 to 10 requests a second. The container image
   includes both.
 
@@ -59,12 +59,32 @@ its full path, which `which uvx` prints.
 ### Command-line options
 
 ```bash
-legumista mcp                        # stdio, for a client to start
-legumista mcp -t http --port 8000    # an HTTP server, at http://127.0.0.1:8000/mcp
+legumista mcp                        # stdio, for a client to start: full toolset
+legumista mcp -t http --port 8000    # an HTTP server at http://127.0.0.1:8000/mcp: public toolset
+legumista mcp -t http --toolset full # an HTTP server with every tool
 legumista mcp -C /data               # confine local file arguments to /data
-legumista mcp --allow-write          # allow write operations
-legumista mcp --allow-report         # offer report_data_issue (needs a GitHub App)
+legumista mcp --allow-report         # full toolset: offer report_data_issue (needs a GitHub App)
 ```
+
+### Toolsets
+
+The server serves one of two toolsets:
+
+- **`public`**: the fixed set that the hosted server at `https://mcp.legumeinfo.org`
+  serves and the Claude and ChatGPT directory listings describe. Nothing in it writes
+  files. It is the default over HTTP.
+- **`full`**: every tool, and the genomics tools write into the workspace. New tools
+  join this toolset first, and `report_data_issue` is served only here. It is the
+  default over stdio, where the client that starts the server is the only one using it.
+
+`--toolset` or `LEGUMISTA_TOOLSET` chooses one. The toolset alone decides whether tools
+can write; there is no separate write flag. Over HTTP, the full toolset logs a warning
+that every client shares one workspace: anyone who can reach the server can read or
+replace the others' files.
+
+The instructions the server sends name only the tools it serves. Where a tool is not
+served, such as the literature tools in a trimmed toolset, they tell the model what to
+carry to the client's other connectors instead.
 
 ## Run it as a service
 
@@ -103,10 +123,12 @@ container, where the host cannot reach it.
 
 ## Write operations and file access
 
-Without `--allow-write`, `samtools` and `bcftools` only read, `tabix_index` refuses to
-run, and `extract_features` returns only as many sequences as fit in one reply. With
-it, these tools may write files inside the workspace, and `extract_features` writes
-large results to a FASTA file and a BED file there.
+In the public toolset, `samtools` and
+`bcftools` only read, `tabix_index` is not served, and `extract_features` returns only as
+many sequences as fit in one reply. In the full toolset, these tools may write files
+inside the workspace, and `extract_features` writes
+large results to a FASTA file and a BED file there. `tabix_index` writes `<file>.gz` and
+`<file>.gz.tbi` beside the file it indexes, replacing any existing pair.
 
 The server decides what counts as a read from a fixed list: each read subcommand, and
 the options known not to write anything. Any other subcommand or option, such as `-o`,
@@ -119,10 +141,14 @@ including the targets of redirects. This keeps the tools away from private servi
 such as a cloud provider's metadata endpoint. The tools never write to a remote host:
 the server refuses output URLs, and the proxy limits how much a connection may send.
 
-`LEGUMISTA_DEPLOYMENT=public` tells clients that every tool is read-only, so they do
-not ask the user before each call. Set it only on a shared server, where the server's
-own limits stand in for that question. Without it, clients are told which tools can
-write, and they ask before calling those.
+Every tool tells clients honestly whether it can write (`readOnlyHint`), whether a
+write can replace existing data (`destructiveHint`), and whether it reaches services
+outside LIS (`openWorldHint`). In the public toolset no tool can write files, so clients
+have nothing to ask the user about.
+
+`LEGUMISTA_DEPLOYMENT=public` changes one thing: `report_data_issue` files a report only
+after the user confirms in the client's own dialog, never on the agent's word after a
+preview. Set it on a shared server.
 
 ## Keeping the catalog current
 
@@ -249,7 +275,8 @@ ignores because it holds the webhook secret. `.env.example` describes each one.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LEGUMISTA_HOME` | the launch directory | The only directory local file arguments may name. Same as `-C`. |
-| `LEGUMISTA_DEPLOYMENT` | `local` | `public` marks every tool as read-only. See [Write operations](#write-operations-and-file-access). |
+| `LEGUMISTA_TOOLSET` | `public` over HTTP, `full` over stdio | Which tools to serve. See [Toolsets](#toolsets). `--toolset` overrides it. |
+| `LEGUMISTA_DEPLOYMENT` | `local` | `public` makes `report_data_issue` file only after the user confirms in the client's dialog. See [Write operations](#write-operations-and-file-access). |
 | `LEGUMISTA_SESSION_IDLE_TIMEOUT` | `604800` (7 days) | Seconds before an idle session is dropped. `none` keeps sessions. |
 | `LEGUMISTA_BIND`, `LEGUMISTA_PORT` | `127.0.0.1`, `8000` | Compose only: the host address and port to publish on. |
 
@@ -257,7 +284,7 @@ ignores because it holds the webhook secret. `.env.example` describes each one.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_CONTACT_EMAIL` | `you@example.org` | The address sent to OpenAlex, Crossref and Unpaywall, which give identified callers better rate limits. Set it on any shared server: `verify_ids` and retraction checks query Crossref once per DOI. |
+| `LEGUMISTA_CONTACT_EMAIL` | `you@example.org` | The address sent to OpenAlex, Crossref and Unpaywall, which give identified callers better rate limits, and to NCBI as EDirect's contact address (without it EDirect would send `<username>@<hostname>`). Set it on any shared server: `verify_ids` and retraction checks query Crossref once per DOI. |
 | `NCBI_API_KEY` | unset | Raises the Entrez rate limit. |
 
 ### Genomics tools
@@ -312,6 +339,7 @@ the reports.
 
 ```bash
 pip install -e . pytest
+scripts/fetch-dscensor.sh     # DSCensor, which the catalog-backed tests need
 python -m pytest -q
 ```
 

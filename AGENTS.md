@@ -39,7 +39,7 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
   - `catalog_source.py` — where `catalog.json` comes from: the published URL, the
     on-disk cache, conditional GETs, and the background poller.
   - `webhook.py` — `POST /catalog/refresh`, authenticated with GitHub's HMAC scheme.
-  - `tools_lis.py`, `tools_mine.py`, `tools_native.py`, `tools_local.py`, `tools_pysam.py`.
+  - `tools_lis.py`, `tools_mine.py`, `tools_native.py`, `tools_pysam.py`.
   - `_pysam_worker.py` — runs one htslib operation (a `samtools`/`bcftools` call, or a
     `fasta_fetch`/`tabix_query` read) in a child process for `tools_pysam` (standalone:
     stdlib + pysam only).
@@ -65,17 +65,31 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
 ## Working in this repository
 
 - **Every tool is a `Tool`.** Adding one means appending to the relevant `*_tools()`
-  factory; the MCP server picks it up with no registration step. `read_only` becomes the
-  MCP `readOnlyHint` annotation, so set it honestly.
+  factory; the MCP server picks it up with no registration step. `read_only`,
+  `destructive` and `open_world` become the MCP `readOnlyHint`, `destructiveHint` and
+  `openWorldHint` annotations, all three always sent, so set them honestly: the Anthropic
+  and OpenAI plugin directories review them. `open_world` is False only for a tool whose
+  every request stays within the LIS Data Store, the LIS mines or the workspace.
+- **Toolsets.** `toolsets.py` defines two: `public`, the fixed allowlist the hosted
+  server serves and the Claude and ChatGPT directory listings describe, and `full`,
+  everything. A new tool joins `full` only. Adding it to `PUBLIC_TOOLS` is a deliberate
+  change, made in review with `docs/marketplace-submission.md`, because it changes what
+  the listings describe; nothing that writes files or files issues goes there
+  (`tabix_index` and `report_data_issue` are full-only). The toolset defaults to
+  `public` over HTTP and `full` over stdio (`LEGUMISTA_TOOLSET`, `--toolset`).
 - **Read vs write.** Read-only is the default everywhere. Write-capable tools declare a
   per-call `writes(args)` classifier, because a dispatcher like `samtools` reads on `view`
-  and writes on `sort`. The MCP server has no permission gate, so `--allow-write` is the
-  only control: without it, write subcommands fail closed — and those tools are then
-  advertised as read-only, because they cannot write (`bio_tools` sets `read_only` from
-  the flag). `LEGUMISTA_DEPLOYMENT=public` is the one deliberate exception: it advertises
-  every tool as read-only so a public host's users are not prompted, and the server's own
-  checks stand in (a confirmation dialog before any issue is filed; the sandbox and caps
-  for files). The default is honest hints. For the dispatchers a read is
+  and writes on `sort`. The MCP server has no permission gate, so the toolset is the
+  only control: `full` writes, `public` never does, and there is no separate write
+  flag. In `public`, write subcommands fail closed — and those tools are then advertised
+  as read-only, because they cannot write (`bio_tools` sets `read_only` from
+  `toolsets.writes`). A tool that only writes, like `tabix_index`, is not served at all
+  in `public`, and its handler refuses too. Hints are honest on every deployment: there is
+  no override. `LEGUMISTA_DEPLOYMENT=public` only makes `report_data_issue` file after the
+  user confirms in the client's dialog. There is no general web search or URL fetch:
+  `web_search` (it scraped search engines through `ddgs`) and `web_fetch` (any URL) were
+  removed, because the Anthropic and OpenAI directories do not accept them; clients bring
+  their own. For the dispatchers a read is
   an **allowlist** (`_SAM_SPEC`/`_BCF_SPEC` in `tools_pysam.py`: each read subcommand's
   side-effect-free options, from the bundled CLI source); anything not listed is a write.
   Never turn it back into a denylist of output flags — `view -U`, `fastq -1` and getopt
@@ -153,18 +167,35 @@ parameter descriptions, and tool output.
   show a convention, show a fragment that is not a whole identifier (`glyma`, `Gm12`,
   `…annN.<rest>`). Other examples are legume ones (`Glycine max`, a soybean trait), never
   generic ones (Homo sapiens, E. coli, `chr1`), which distract.
-- **Each kind of text has one place.**
-  - `prompts/tools_native.md`, served as `instructions`: where to start (a table naming
-    every tool), the LIS conventions a model cannot know, how to read a result, and the
-    per-family detail (argument forms, what a reply means), most consequential first,
-    under a size budget. It is sent once and held all session. Clients differ in how much
-    they pass on (Claude Code cuts it at 2,048 characters), which is why the order
-    matters and why nothing essential lives only here.
-  - Tool descriptions, which reach the model in every client: what the tool returns,
-    and the traps a capable model could not infer. No `Args:` lists the schema already
-    carries, no internals, no promotion.
+- **Each kind of text has one place.** Claude Code cuts server instructions, and the
+  description of a tool it loads upfront, at 4,096 characters (since 2.1.296; 2,048
+  before), and a tool it loads through tool search at 16,384. With tool search, on by
+  default, a session starts with only tool names and the instructions; a tool's
+  description arrives when the model loads that tool, and search matches only the first
+  4,096 characters of it.
+  - `prompts/tools_native.md`, served as `instructions`: only what spans tools. The
+    Rules, how to move identifiers between LIS and other sources, the routing table (a
+    row naming every tool), the LIS conventions a model cannot know, and how to read a
+    result. The first three must fit in the first 4,096 characters; anything past them
+    is lost in Claude Code, so each convention that governs a tool is in that tool's
+    description too. The full toolset appends the catalog map after it; the public
+    toolset leaves the map to `lis_survey` with no arguments, which returns the same
+    text, and the Rules point there as a way to discover what LIS holds. It is a template, rendered for the tools the server serves: a line or
+    block marked `<!-- requires: tool -->`, `<!-- any: … -->` or `<!-- unless: … -->`
+    appears only when that holds, and a slot such as `{{lit.doi}}` names the tool when
+    it is served and otherwise describes what to use from another connector
+    (`toolsets.CAPABILITIES`). Mark anything about a tool outside the public toolset.
+  - Tool descriptions: everything about one tool. What it returns, its argument forms,
+    what its reply's markers mean, and the traps a capable model could not infer, with
+    the words a search would use first. Under 4,096 characters, rendered like the
+    instructions, so they may use the same markers and slots. Detail shared by several
+    tools goes where each of them carries it: the gene selector's rules in
+    `genes.SELECTOR_SCHEMA`, how a mine reply reads in the notes `tools_mine._mk`
+    appends. No `Args:` lists the schema already carries, no internals, no promotion.
   - Tool output: what the result means, its scope and its caveats, where they apply.
-- **Next-step hints.** The model decides what to do next. A tool's output gets a hint
+- **Next-step hints.** A hint naming a tool that may not be served is worded by
+  `toolsets.hint` or `toolsets.ref`, never a literal name. The model decides what to do
+  next. A tool's output gets a hint
   only when the hint carries something the model could not otherwise know, and has
   little potential to mislead; a hint that is only marginally useful is left out. State
   a fact (which tool reads this file) rather than direct a step. Never repeat the
@@ -174,16 +205,22 @@ parameter descriptions, and tool output.
 - **No case studies.** Examples illustrate a convention, never an answer: don't put
   findings from a real investigation (a gene's identity, a count, which paralog is which)
   in model-facing text, where they bias the next model asked the same question.
-- **Enforced by `tests/test_assets.py`**: the instructions name every served tool, name
-  no tool that isn't served, and stay within their budget. A new tool needs a row in the
-  instructions' table and its detail in the instructions' section for its family.
+- **Enforced by `tests/test_assets.py`**, for every toolset and setting: the instructions
+  name every served tool, name no tool that isn't served, stay within their budget, and
+  keep the Rules, the section on moving between sources and the routing table within
+  4,096 characters; every description fits in 4,096 characters and names no tool that
+  isn't served. A new tool needs a row in the instructions' table, and its detail in its
+  own description.
 
 ## Contributing
 
 - **Dev install:** `pip install -e . pytest` (Python ≥3.11).
-- **DSCensor** is not on PyPI yet. Point `LEGUMISTA_DSCENSOR_PATH` at a checkout of the
-  `legumista-interop` branch of `legumeinfo/microservices` (the `dscensor/` subdirectory);
-  without it the `lis_*` tools report the catalog as unavailable rather than failing.
+- **DSCensor** is not on PyPI yet. `scripts/fetch-dscensor.sh` clones the
+  `legumista-interop` branch of `legumeinfo/microservices` into `_deps/` (gitignored),
+  where `tests/conftest.py` and CI look; or point `LEGUMISTA_DSCENSOR_PATH` at a
+  checkout's `dscensor/` subdirectory. Without it the `lis_*` tools report the catalog as
+  unavailable rather than failing, and the test suite stops rather than skip about 270
+  catalog-backed tests (`LEGUMISTA_TEST_WITHOUT_DSCENSOR=1` runs without them).
 - **Tests:** `python -m pytest -q` (suite in `tests/`). Every test is offline, and
   `tests/conftest.py` enforces it: a test that opens a TCP connection or resolves a
   hostname fails.

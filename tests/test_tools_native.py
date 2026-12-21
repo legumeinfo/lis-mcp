@@ -114,32 +114,84 @@ def test_paper_search_returns_only_max_results_but_dedupes_the_wide_set(monkeypa
     assert out.count("10.1/shared") == 1             # merged, not listed twice
 
 
-def test_paper_search_omits_preprints_unless_asked(monkeypatch):
-    """Preprints are unreviewed; they must never enter a corpus by default. Without
-    include_preprints there must be no posted-content request at all."""
-    urls = _stub_get(monkeypatch, preprints=[_crossref_item("10.1101/x", "A preprint")])
+def _epmc(rows):
+    return {"resultList": {"result": rows}}
+
+
+def _stub_all(monkeypatch, openalex=(), crossref=(), europepmc=()):
+    """Like _stub_get, with Europe PMC rows too."""
+    urls = []
+
+    def fake_get(url, accept="application/json"):
+        urls.append(url)
+        if "openalex.org" in url:
+            return {"results": list(openalex)}
+        if "europepmc" in url:
+            return _epmc(list(europepmc))
+        return {"message": {"items": list(crossref)}}
+
+    monkeypatch.setattr(N, "_get", fake_get)
+    return urls
+
+
+def test_paper_search_includes_flagged_preprints_by_default(monkeypatch):
+    """Preprints are a large share of recent legume genomics, so they are searched by
+    default, from Europe PMC (which indexes bioRxiv, medRxiv and the other servers),
+    and every one is flagged so it is never mistaken for peer-reviewed work."""
+    ppr = {"title": "A bioRxiv preprint", "doi": "10.64898/2026.12.17.774913",
+           "source": "PPR", "pubYear": "2026"}
+    urls = _stub_all(monkeypatch, europepmc=[ppr])
+    out = N._paper_search({"query": "soybean"})
+    assert "SRC%3APPR" not in next(u for u in urls if "europepmc" in u)
+    assert "PREPRINT (unreviewed) — A bioRxiv preprint" in out
+
+
+def test_paper_search_has_no_separate_preprint_source(monkeypatch):
+    """bioRxiv and medRxiv were fetched from Crossref as Cold Spring Harbor's
+    posted-content (member 246). openRxiv registers them now, so that filter matched
+    nothing and was reported as a search that found nothing. Europe PMC covers them."""
+    urls = _stub_all(monkeypatch)
     out = N._paper_search({"query": "lentil"})
-    assert not any("posted-content" in u for u in urls)
-    assert "10.1101/x" not in out
+    assert not any("posted-content" in u or "member:246" in u for u in urls)
+    assert len(urls) == 3 and "bioRxiv/medRxiv" not in out
 
 
-def test_paper_search_include_preprints_merges_tagged_biorxiv_rows(monkeypatch):
-    """include_preprints must reach Cold Spring Harbor's posted-content (Crossref member
-    246) and label each hit by server, so a preprint is never mistaken for a peer-
-    reviewed paper in the merged list."""
-    bio = {"DOI": "10.1101/2024.01.01.500000", "title": ["A bioRxiv preprint"],
-           "posted": {"date-parts": [[2024]]}, "author": [{"given": "A", "family": "Bean"}]}
-    med = {"DOI": "10.1101/2024.02.02.600000", "title": ["A medRxiv preprint"],
-           "posted": {"date-parts": [[2024]]}, "group-title": "medRxiv Epidemiology",
-           "author": []}
-    urls = _stub_get(monkeypatch, preprints=[bio, med])
-    out = N._paper_search({"query": "pigeonpea", "include_preprints": True,
-                           "max_results": 5})
-    preprint_url = next(u for u in urls if "posted-content" in u)
-    assert "filter=type:posted-content,member:246" in preprint_url
-    assert "10.1101/2024.01.01.500000" in out and "src:biorxiv" in out
-    assert "10.1101/2024.02.02.600000" in out and "src:medrxiv" in out
-    assert "bioRxiv/medRxiv" in out              # the source list names the extra source
+def test_paper_search_can_exclude_preprints_from_every_source(monkeypatch):
+    """include_preprints false must drop preprints everywhere: OpenAlex and Crossref
+    return them too, not only Europe PMC."""
+    oa = [{"title": "OA preprint", "doi": "https://doi.org/10.1/oapre", "type": "preprint",
+           "publication_year": 2025, "authorships": []},
+          {"title": "OA article", "doi": "https://doi.org/10.1/oaart", "type": "article",
+           "publication_year": 2025, "authorships": []}]
+    cr = [dict(_crossref_item("10.1/crpre", "CR preprint"), type="posted-content")]
+    ppr = {"title": "EPMC preprint", "doi": "10.1/eppre", "source": "PPR", "pubYear": "2025"}
+    urls = _stub_all(monkeypatch, openalex=oa, crossref=cr, europepmc=[ppr])
+    out = N._paper_search({"query": "lentil", "include_preprints": False})
+    assert "NOT%20SRC%3APPR" in next(u for u in urls if "europepmc" in u)
+    assert "OA article" in out
+    for gone in ("OA preprint", "CR preprint", "EPMC preprint", "PREPRINT"):
+        assert gone not in out, gone
+
+
+def test_a_field_query_goes_to_europe_pmc_alone_and_says_so(monkeypatch):
+    """Europe PMC's field syntax means the caller wants Europe PMC: OpenAlex and Crossref
+    would read SRC:AGR as words. The query reaches Europe PMC verbatim, PMIDs carry
+    through (Agricola records often have no DOI), and the reply says what ran."""
+    rows = [{"title": "An Agricola record", "pmid": "12345", "source": "AGR",
+             "pubYear": "1998"}]
+    urls = _stub_all(monkeypatch, europepmc=rows)
+    out = N._paper_search({"query": 'SRC:AGR AND ORGANISM:"Cicer arietinum"'})
+    assert len(urls) == 1 and "europepmc" in urls[0]
+    assert "SRC%3AAGR%20AND%20ORGANISM%3A%22Cicer%20arietinum%22" in urls[0]
+    assert "pmid:12345" in out
+    assert "searched Europe PMC alone" in out
+    assert "came only from Europe PMC" in out         # retraction status unchecked
+
+
+def test_prose_with_a_colon_is_not_a_field_query(monkeypatch):
+    urls = _stub_all(monkeypatch)
+    N._paper_search({"query": "Drought: cowpea yield, and Title: roots"})
+    assert len(urls) == 3
 
 
 # --- read_paper: one fetch, two output shapes ----------------------------------------
@@ -149,7 +201,7 @@ def _stub_pdf(monkeypatch, text, npages=12):
     calls = []
     page_texts = [text] if isinstance(text, str) else list(text)
 
-    def fake(doi, url, max_pages, start_page=1):
+    def fake(doi, url, max_pages, start_page=1, work=None):
         calls.append({"doi": doi, "url": url, "max_pages": max_pages,
                       "start_page": start_page})
         pages = [(i, t) for i, t in enumerate(page_texts, 1)][start_page - 1:]
@@ -158,7 +210,15 @@ def _stub_pdf(monkeypatch, text, npages=12):
         return pages, "https://example.org/paper.pdf", npages, start_page, None
 
     monkeypatch.setattr(N, "_fetch_pdf_text", fake)
+    monkeypatch.setattr(N, "_paper_record", lambda doi: (
+        "REC", None, {"title": "Stub paper", "year": 2020, "doi": doi, "status": {}}))
     return calls
+
+
+def _body(out):
+    """A full-text read after its header (the paper and its retraction status)."""
+    assert out.startswith("Stub paper (2020)"), out[:80]
+    return out.split("\n\n", 1)[1]
 
 
 _PAPER = "Intro line\nThe contig N50 was 1.2 Mb\nMethods\nassembly n50 checked\nEnd"
@@ -168,8 +228,8 @@ def test_read_paper_without_pattern_returns_the_whole_text(monkeypatch):
     """Folding the grep in must not change the plain read: still a page header plus the
     full extracted text, still capped at 30 pages by default."""
     calls = _stub_pdf(monkeypatch, _PAPER)
-    out = N._read_paper({"doi": "10.1/x"})
-    assert out.startswith("[pages 1–1 of 12] source: https://example.org/paper.pdf")
+    out = N._read_paper({"doi": "10.1/x", "text": True})
+    assert _body(out).startswith("[pages 1–1 of 12] source: https://example.org/paper.pdf")
     assert "--- page 1 of 12 ---" in out
     assert "Intro line" in out and "End" in out
     assert calls[0]["max_pages"] == 30
@@ -306,7 +366,7 @@ def test_paper_search_flags_retractions_from_both_sources(monkeypatch):
 def test_read_paper_continues_past_the_character_cap(monkeypatch):
     big = ["x" * 15000, "y" * 15000, "z" * 100]
     _stub_pdf(monkeypatch, big, npages=3)
-    first = N._read_paper({"doi": "10.1/x"})
+    first = N._read_paper({"doi": "10.1/x", "text": True})
     assert "--- page 1 of 3 ---" in first and "--- page 2" not in first
     assert "continue with start_page=2" in first
     second = N._read_paper({"doi": "10.1/x", "start_page": 2})
@@ -316,26 +376,26 @@ def test_read_paper_continues_past_the_character_cap(monkeypatch):
 def test_read_paper_reports_total_matches_beyond_the_hit_cap(monkeypatch):
     _stub_pdf(monkeypatch, "\n".join(f"n50 line {i}" for i in range(150)))
     out = N._read_paper({"doi": "10.1/x", "pattern": "n50", "context": 0})
-    assert out.startswith("showing 100 of 150 match(es)")
+    assert _body(out).startswith("showing 100 of 150 match(es)")
 
 
 def test_oa_lookup_failure_is_not_reported_as_no_pdf(monkeypatch):
     def down(url, accept="application/json"):
         raise TimeoutError("timed out")
     monkeypatch.setattr(N, "_get", down)
-    out = N._read_paper({"doi": "10.1/x"})
+    out = N._read_paper({"doi": "10.1/x", "text": True})
     assert out.startswith("error: could not check for an open-access PDF")
     assert "No open-access PDF is listed" not in out
 
 
 def test_read_paper_hard_cuts_a_single_oversized_page_and_points_on(monkeypatch):
     _stub_pdf(monkeypatch, ["w" * 30000, "next page"], npages=2)
-    out = N._read_paper({"doi": "10.1/x"})
-    assert out.startswith("[page 1 of 2, truncated]")
+    out = N._read_paper({"doi": "10.1/x", "text": True})
+    assert _body(out).startswith("[page 1 of 2, truncated]")
     assert "continue with start_page=2" in out
 
 
-def test_openalex_by_doi_returns_the_whole_abstract_and_retraction_status(monkeypatch):
+def test_read_paper_record_returns_the_whole_abstract_and_retraction_status(monkeypatch):
     """The verification path must not truncate: an abstract cut at 400 characters invites
     the model to complete it. Status is merged from OpenAlex and Crossref."""
     from legumista_agent import pubstatus
@@ -348,14 +408,14 @@ def test_openalex_by_doi_returns_the_whole_abstract_and_retraction_status(monkey
     monkeypatch.setattr(N, "_get", lambda url, accept="application/json": work)
     monkeypatch.setattr(pubstatus, "check_doi",
                         lambda doi: {"status": "ok", "notices": [], "checked": "crossref"})
-    out = N._openalex_by_doi({"doi": "10.1/R"})
+    out = N._read_paper({"doi": "10.1/R"})
     assert "w0 w1 w2" in out and "w299" in out and " …" not in out
     assert "RETRACTED — A retracted legume paper" in out
     assert "pmid:32426053" in out
     assert "retraction check: crossref+openalex" in out
 
 
-def test_openalex_by_doi_separates_an_unknown_doi_from_an_outage(monkeypatch):
+def test_read_paper_record_separates_an_unknown_doi_from_an_outage(monkeypatch):
     import urllib.error
     from legumista_agent import pubstatus
     from legumista_agent.results import coerce
@@ -365,95 +425,187 @@ def test_openalex_by_doi_separates_an_unknown_doi_from_an_outage(monkeypatch):
     monkeypatch.setattr(N, "_get", missing)
     monkeypatch.setattr(pubstatus, "check_doi",
                         lambda doi: {"status": "not_found", "notices": [], "checked": "doi.org"})
-    out = N._openalex_by_doi({"doi": "10.1/nope"})
+    out = N._read_paper({"doi": "10.1/nope"})
     assert "doi.org does not know it either — the DOI is wrong or fabricated" in out
     assert coerce(out).is_error is False             # an answer about the DOI
 
     monkeypatch.setattr(pubstatus, "check_doi",
                         lambda doi: {"status": "non_crossref", "notices": [], "checked": "doi.org"})
-    out = N._openalex_by_doi({"doi": "10.5281/zenodo.1"})
+    out = N._read_paper({"doi": "10.5281/zenodo.1"})
     assert "registered with another agency" in out and "wrong" not in out
 
     def down(url, accept="application/json"):
         raise TimeoutError("timed out")
     monkeypatch.setattr(N, "_get", down)
-    assert coerce(N._openalex_by_doi({"doi": "10.1/x"})).is_error is True
+    assert coerce(N._read_paper({"doi": "10.1/x"})).is_error is True
 
 
-def test_europepmc_search_carries_pmids_and_flags_preprints(monkeypatch):
-    """Many Europe PMC records (older papers, Agricola) have no DOI; the PMID is then the
-    only identifier the model can carry forward."""
-    rows = [{"title": "An old record", "pmid": "12345", "source": "MED", "pubYear": "1998"},
-            {"title": "A preprint", "doi": "10.1101/2024.01.01.1", "source": "PPR",
-             "pubYear": "2024"}]
-    monkeypatch.setattr(N, "_get", lambda url, accept="application/json":
-                        {"resultList": {"result": rows}})
-    out = N._europepmc_search({"query": 'ORGANISM:"Cicer arietinum"'})
-    assert "pmid:12345" in out
-    assert "PREPRINT (unreviewed) — A preprint" in out
-    assert "Retraction status is not checked here" in out
-
-
-def test_paper_search_excludes_europepmc_preprints_unless_asked(monkeypatch):
-    urls = _stub_get(monkeypatch)
-    N._paper_search({"query": "lentil"})
-    assert "NOT%20SRC%3APPR" in next(u for u in urls if "europepmc" in u)
-    urls.clear()
-    N._paper_search({"query": "lentil", "include_preprints": True})
-    assert "SRC%3APPR" not in next(u for u in urls if "europepmc" in u)
-
-
-def test_assembly_status_counts_every_row_and_shows_the_most_complete_first(monkeypatch):
-    """300 assemblies must not be reported as '50 assemblies', and the 50 shown should be
-    the informative ones, not the first 50 the CLI happened to print."""
+# --- NCBI: ncbi_datasets and ncbi_entrez ----------------------------------------------
+def _assemblies(n_contigs=299):
     import json
     contigs = [{"accession": f"GCA_{i:09d}.1",
                 "assembly_info": {"assembly_level": "Contig", "release_date": "2020-01-01"},
                 "assembly_stats": {"contig_n50": 1000},
-                "organism": {"organism_name": "Glycine max"}} for i in range(299)]
+                "organism": {"organism_name": "Glycine max"}} for i in range(n_contigs)]
     best = {"accession": "GCF_000004515.6",
             "assembly_info": {"assembly_level": "Chromosome", "release_date": "2021-06-01"},
             "assembly_stats": {"contig_n50": 20000000},
             "organism": {"organism_name": "Glycine max"}}
-    text = "\n".join(json.dumps(r) for r in contigs + [best])
-    monkeypatch.setattr(N, "_cli_raw", lambda argv, stdin=None, timeout=120: (text, None))
-    out = N._ncbi_assembly_status({"taxon": "Glycine max"})
+    return "\n".join(json.dumps(r) for r in contigs + [best])
+
+
+def _stub_datasets(monkeypatch, text, err=None):
+    calls = []
+    monkeypatch.setattr(N, "_cli_raw", lambda argv, stdin=None, timeout=120:
+                        (calls.append(argv), (text, err))[1])
+    return calls
+
+
+def test_assembly_table_counts_every_row_and_shows_the_most_complete_first(monkeypatch):
+    """300 assemblies must not be reported as '50 assemblies', and the 50 shown should be
+    the informative ones, not the first 50 the CLI happened to print."""
+    _stub_datasets(monkeypatch, _assemblies())
+    out = N._ncbi_datasets({"taxon": "Glycine max"})
     assert out.startswith("showing 50 of 300 assembly(ies) for 'Glycine max', most complete")
     first = out.splitlines()[1]
     assert "GCF_000004515.6" in first and "[Chromosome]" in first
 
 
-def test_sra_runs_reports_the_search_total_beside_the_rows_shown(monkeypatch):
-    envelope = (b"<ENTREZ_DIRECT>\n  <Db>sra</Db>\n  <WebEnv>X</WebEnv>\n  <QueryKey>1</QueryKey>"
-                b"\n  <Count>1234</Count>\n  <Step>1</Step>\n</ENTREZ_DIRECT>\n")
+def test_raw_args_for_a_taxons_genomes_get_the_table_with_their_flags(monkeypatch):
+    """The raw JSON for this question overruns the cap within two assemblies: asking for
+    it through args must give the table, and keep filters such as --reference."""
+    calls = _stub_datasets(monkeypatch, _assemblies(3))
+    out = N._ncbi_datasets({"args": ["summary", "genome", "taxon", "Glycine max",
+                                     "--reference", "--as-json-lines"]})
+    assert out.startswith("4 assembly(ies) for 'Glycine max'")
+    assert calls[0] == ["datasets", "summary", "genome", "taxon", "Glycine max",
+                        "--reference", "--as-json-lines"]
+
+
+def test_raw_datasets_output_is_cut_on_whole_records_and_counted(monkeypatch):
+    import json
+    record = json.dumps({"gene_id": "1", "description": "x" * 900})
+    _stub_datasets(monkeypatch, "\n".join([record] * 60))
+    out = N._ncbi_datasets({"args": ["summary", "gene", "symbol", "FT2a"]})
+    head, *rows = out.splitlines()
+    assert head.startswith(f"showing {len(rows)} of 60 record(s)")
+    assert all(json.loads(r)["gene_id"] == "1" for r in rows)     # none cut mid-record
+
+
+def test_the_datasets_upgrade_notice_never_reaches_the_model(monkeypatch):
+    _stub_datasets(monkeypatch, None, "New version of client (18.44.1) available at "
+                   "https://example.org/datasets.\nError: no genome data for taxon")
+    out = N._ncbi_datasets({"taxon": "Nonexistus plantae"})
+    assert "New version" not in out and "No genome assemblies" in out
+
+
+def test_ncbi_datasets_stays_read_only():
+    assert "not permitted" in N._ncbi_datasets({"args": ["download", "genome", "taxon", "x"]})
+    assert N._ncbi_datasets({}).startswith('error: pass "taxon"')
+
+
+_ENVELOPE = (b"<ENTREZ_DIRECT>\n  <Db>x</Db>\n  <WebEnv>X</WebEnv>\n  <QueryKey>1</QueryKey>"
+             b"\n  <Count>1234</Count>\n  <Step>1</Step>\n</ENTREZ_DIRECT>\n")
+
+
+def _stub_entrez(monkeypatch, fetched):
+    """esearch answers with a 1,234-hit envelope; efetch/esummary with `fetched`."""
+    calls = []
+    monkeypatch.setattr(N, "_exec", lambda argv, stdin=None, timeout=90: (
+        calls.append(argv), subprocess.CompletedProcess(argv, 0, _ENVELOPE, b""))[1])
+    monkeypatch.setattr(N, "_cli_raw", lambda argv, stdin=None, timeout=120:
+                        (calls.append(argv), (fetched, None))[1])
+    monkeypatch.setattr(N, "_run_cli", lambda argv, stdin=None, timeout=90:
+                        (calls.append(argv), fetched)[1])
+    return calls
+
+
+def test_sra_runs_come_back_as_a_table_with_the_search_total(monkeypatch):
     csv_text = ("Run,Platform,Model,spots,bases,LibraryLayout,ScientificName\n"
                 + "".join(f"SRR{i},ILLUMINA,NovaSeq 6000,10,1000,PAIRED,Glycine max\n"
                           for i in range(20)))
-    monkeypatch.setattr(N, "_cli_raw_bytes", lambda argv, timeout=60: envelope)
-    monkeypatch.setattr(N, "_cli_raw",
-                        lambda argv, stdin=None, timeout=120: (csv_text, None))
-    out = N._sra_runs({"query": "Glycine max"})
+    calls = _stub_entrez(monkeypatch, csv_text)
+    out = N._ncbi_entrez({"db": "sra", "query": "Glycine max"})
     assert out.startswith("20 SRA run(s) for 'Glycine max' (the search matched 1,234 SRA "
                           "record(s)")
+    assert calls[1][:3] == ["efetch", "-format", "runinfo"]
 
 
-def test_sra_runs_and_edirect_pass_efetch_both_bounds(monkeypatch):
+_GENE_XML = """<?xml version="1.0" encoding="UTF-8" ?>
+<DocumentSummarySet status="OK">
+  <DocumentSummary><Id>137806392</Id><Name>LOC137806392</Name>
+    <Description>protein CLAVATA3 INSENSITIVE RECEPTOR KINASE 6</Description>
+    <Status>0</Status><CurrentID>0</CurrentID>
+    <OtherAliases>PHAVU_003G044400</OtherAliases>
+    <Organism><ScientificName>Phaseolus vulgaris</ScientificName></Organism>
+    <GenomicInfo><GenomicInfoType><ChrAccVer>NC_143500.1</ChrAccVer>
+      <ChrStart>7247383</ChrStart><ChrStop>7252882</ChrStop></GenomicInfoType></GenomicInfo>
+  </DocumentSummary>
+</DocumentSummarySet>
+<?xml version="1.0" encoding="UTF-8" ?>
+<DocumentSummarySet status="OK">
+  <DocumentSummary><Id>5</Id><Name>OLD5</Name><Description>old</Description>
+    <Status>1</Status><CurrentID>7</CurrentID>
+    <Organism><ScientificName>Phaseolus vulgaris</ScientificName></Organism>
+    <GenomicInfo><GenomicInfoType><ChrAccVer>NC_1.1</ChrAccVer>
+      <ChrStart>200</ChrStart><ChrStop>99</ChrStop></GenomicInfoType></GenomicInfo>
+  </DocumentSummary>
+</DocumentSummarySet>
+"""
+
+
+def test_gene_records_come_back_as_a_table_with_aliases_and_1_based_places(monkeypatch):
+    """NCBI counts from 0 and writes minus-strand genes stop-first; the aliases are the
+    bridge to LIS's locus names. EDirect prints one set per batch, so the output is not
+    one XML document."""
+    _stub_entrez(monkeypatch, _GENE_XML)
+    out = N._ncbi_entrez({"db": "gene", "query": "receptor kinase"})
+    lines = out.splitlines()
+    assert lines[0].startswith("showing 2 of 1,234 gene(s) for 'receptor kinase'")
+    assert ("GeneID:137806392  LOC137806392  protein CLAVATA3 INSENSITIVE RECEPTOR KINASE 6"
+            "  NC_143500.1:7,247,384-7,252,883 (+)  aliases: PHAVU_003G044400") in lines[1]
+    assert "NC_1.1:100-201 (-)" in lines[2] and "[replaced by GeneID:7]" in lines[2]
+    assert "lis_gene genes={'ncbi'" in out
+
+
+def test_a_format_or_another_database_returns_the_raw_record_with_the_total(monkeypatch):
+    calls = _stub_entrez(monkeypatch, ">NC_1.1\nACGT")
+    out = N._ncbi_entrez({"db": "gene", "query": "x", "action": "efetch", "format": "fasta"})
+    assert out.startswith("(the search matched 1,234 record(s); fetched at most 20)")
+    assert calls[1][0] == "efetch" and calls[1][-2:] == ["-format", "fasta"]
+    N._ncbi_entrez({"db": "nuccore", "query": "x"})
+    assert calls[-1][0] == "esummary"
+
+
+def test_every_entrez_fetch_passes_both_bounds(monkeypatch):
     """`-stop N` alone makes EDirect keep every UID: a Glycine max query then fetched
     74,064 records' runinfo, 5 per request, and every client timed out."""
-    calls = []
-    monkeypatch.setattr(N, "_cli_raw_bytes", lambda argv, timeout=60: b"<Count>9</Count>")
-    monkeypatch.setattr(N, "_cli_raw", lambda argv, stdin=None, timeout=120:
-                        (calls.append(argv), ("", None))[1])
-    N._sra_runs({"query": "Glycine max", "retmax": 30})
-    monkeypatch.setattr(N.shutil, "which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr(N, "_exec", lambda argv, stdin=None, timeout=90:
-                        (calls.append(argv), subprocess.CompletedProcess(argv, 0, b"", b""))[1])
-    for action in ("esummary", "efetch"):
-        N._edirect({"db": "sra", "query": "Glycine max", "action": action, "retmax": 30})
+    calls = _stub_entrez(monkeypatch, "")
+    for args in ({"db": "sra"}, {"db": "gene"}, {"db": "sra", "action": "efetch",
+                                                  "format": "runinfo"},
+                 {"db": "nuccore", "action": "esummary"}):
+        N._ncbi_entrez({"query": "Glycine max", "retmax": 30, **args})
     fetches = [argv for argv in calls if argv[0] != "esearch"]
-    assert len(fetches) == 3
+    assert len(fetches) == 4
     for argv in fetches:
         assert argv[argv.index("-start") + 1] == "1" and argv[argv.index("-stop") + 1] == "30"
+
+
+def test_ncbi_tools_are_served_only_where_their_programs_are_installed(monkeypatch):
+    names = lambda: {t.name for t in N.native_tools()}            # noqa: E731
+    monkeypatch.setattr(N.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert {"ncbi_datasets", "ncbi_entrez"} <= names()
+    monkeypatch.setattr(N.shutil, "which",
+                        lambda name: None if name == "esummary" else "/usr/bin/" + name)
+    assert "ncbi_datasets" in names() and "ncbi_entrez" not in names()
+    monkeypatch.setattr(N.shutil, "which", lambda name: None)
+    assert not {"ncbi_datasets", "ncbi_entrez"} & names()
+
+
+def test_ncbi_descriptions_need_no_missing_program_advice():
+    for tool in N.native_tools():
+        if tool.name in N.NCBI_PROGRAMS:
+            assert "not installed" not in tool.description
 
 
 def test_cli_children_get_no_stdin():
@@ -485,7 +637,7 @@ def test_a_cli_timeout_kills_the_whole_process_group(tmp_path):
         pytest.fail(f"the backgrounded child {child} outlived the timeout")
 
 
-def test_openalex_by_doi_says_when_crossref_could_not_check(monkeypatch):
+def test_read_paper_record_says_when_crossref_could_not_check(monkeypatch):
     """A failed Crossref check must not disappear into the merge: 'retraction check:
     openalex' alone would read as a full check."""
     from legumista_agent import pubstatus
@@ -493,7 +645,7 @@ def test_openalex_by_doi_says_when_crossref_could_not_check(monkeypatch):
     monkeypatch.setattr(N, "_get", lambda url, accept="application/json": work)
     monkeypatch.setattr(pubstatus, "check_doi", lambda doi: {
         "status": "unknown", "notices": [], "error": "TimeoutError: timed out"})
-    out = N._openalex_by_doi({"doi": "10.1/t"})
+    out = N._read_paper({"doi": "10.1/t"})
     assert ("retraction check: openalex (Crossref: STATUS UNKNOWN (retraction check "
             "failed: TimeoutError: timed out))") in out
 
@@ -505,3 +657,102 @@ def test_read_paper_context_is_adjacent_lines_and_zero_means_none(monkeypatch):
     assert "p.1: alpha ⏎ beta N50 here ⏎ gamma" in around
     only = N._read_paper({"doi": "10.1/x", "pattern": "N50", "context": 0})
     assert "p.1: beta N50 here" in only and "alpha" not in only
+
+
+# --- read_paper: record first, text on request ------------------------------------------
+_RETRACTED = {"title": "A retracted legume paper", "doi": "https://doi.org/10.1/r",
+              "publication_year": 2019, "is_retracted": True, "type": "article",
+              "best_oa_location": {"pdf_url": "https://example.org/r.pdf"}}
+
+
+def _stub_record(monkeypatch, work):
+    from legumista_agent import pubstatus
+    urls = []
+
+    def fake_get(url, accept="application/json"):
+        urls.append(url)
+        return work
+    monkeypatch.setattr(N, "_get", fake_get)
+    monkeypatch.setattr(pubstatus, "check_doi",
+                        lambda doi: {"status": "ok", "notices": [], "checked": "crossref"})
+    return urls
+
+
+def test_read_paper_by_doi_alone_is_the_record_and_downloads_nothing(monkeypatch):
+    """The common call, checking a dataset's publication_doi, must stay cheap: the
+    record and whether a PDF is listed, with no download."""
+    _stub_record(monkeypatch, _RETRACTED)
+    monkeypatch.setattr(N, "_fetch_pdf_text", lambda *a, **k: pytest.fail("downloaded"))
+    out = N._read_paper({"doi": "10.1/r"})
+    assert "RETRACTED — A retracted legume paper" in out
+    assert "open-access PDF: listed (read it with text: true" in out
+    del _RETRACTED["best_oa_location"]["pdf_url"]
+    try:
+        assert "open-access PDF: none listed by OpenAlex" in N._read_paper({"doi": "10.1/r"})
+    finally:
+        _RETRACTED["best_oa_location"]["pdf_url"] = "https://example.org/r.pdf"
+
+
+def test_a_full_text_read_names_a_retraction_and_reuses_the_record(monkeypatch):
+    """A passage must never be read from a retracted paper unawares, and the record the
+    header comes from is the one the PDF link comes from: one OpenAlex request."""
+    urls = _stub_record(monkeypatch, _RETRACTED)
+    seen = {}
+
+    def fake_pdf(doi, url, max_pages, start_page=1, work=None):
+        seen["work"] = work
+        return [(1, "The contig N50 was 1.2 Mb")], "https://example.org/r.pdf", 1, 1, None
+    monkeypatch.setattr(N, "_fetch_pdf_text", fake_pdf)
+    out = N._read_paper({"doi": "10.1/r", "pattern": "N50"})
+    assert out.startswith("RETRACTED — A retracted legume paper (2019)")
+    assert "retraction check: crossref+openalex" in out and "p.1: The contig N50" in out
+    assert seen["work"] is _RETRACTED
+    assert sum("openalex.org" in u for u in urls) == 1
+
+
+def test_a_full_text_read_survives_an_openalex_outage(monkeypatch):
+    """The record failing must not stop a read by URL, and must say the retraction
+    status went unchecked rather than crash or say nothing."""
+    from legumista_agent.results import fail
+    _stub_pdf(monkeypatch, _PAPER)
+    monkeypatch.setattr(N, "_paper_record", lambda doi: (
+        fail("OpenAlex lookup failed: TimeoutError: timed out"), None, None))
+    out = N._read_paper({"doi": "10.1/x", "url": "https://example.org/paper.pdf"})
+    assert out.startswith("doi:10.1/x: the record could not be fetched (OpenAlex lookup "
+                          "failed: TimeoutError: timed out); retraction status unchecked")
+    assert "Intro line" in out
+
+
+def test_an_empty_gene_search_by_a_dotted_locus_name_points_to_the_locus_tag(monkeypatch):
+    """NCBI finds nothing for Phvul.003G044400 and GeneID 137806392 for PHAVU_003G044400:
+    the empty search must not read as 'NCBI has no such gene'."""
+    _stub_entrez(monkeypatch, "")
+    out = N._ncbi_entrez({"db": "gene", "query": "Phvul.003G044400"})
+    assert "search PHAVU_003G044400 for Phvul.003G044400" in out
+    assert "not an absence" in out
+    plain = N._ncbi_entrez({"db": "gene", "query": "nodulin[Title] AND Vigna[Organism]"})
+    assert plain == "No NCBI Gene records found for 'nodulin[Title] AND Vigna[Organism]'."
+
+
+def test_edirect_never_builds_a_contact_address_from_the_user_and_host(monkeypatch):
+    """Without EMAIL, EDirect sends NCBI <username>@<hostname> with every request."""
+    seen = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            seen.update(kw.get("env") or {})
+            self.returncode = 0
+
+        def communicate(self, stdin=None, timeout=None):
+            return b"", b""
+    monkeypatch.setattr(N.subprocess, "Popen", FakePopen)
+    monkeypatch.delenv("EMAIL", raising=False)
+    monkeypatch.setenv("LEGUMISTA_CONTACT_EMAIL", "operator@example.org")
+    N._exec(["esearch"])
+    assert seen["EMAIL"] == "operator@example.org"
+    monkeypatch.delenv("LEGUMISTA_CONTACT_EMAIL")
+    N._exec(["esearch"])
+    assert seen["EMAIL"] == "you@example.org"
+    monkeypatch.setenv("EMAIL", "set-for-edirect@example.org")
+    N._exec(["esearch"])
+    assert seen["EMAIL"] == "set-for-edirect@example.org"
