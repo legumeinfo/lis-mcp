@@ -18,6 +18,8 @@ result in a spec-compliant `ToolResult` (a single text content block). The tool'
 module stays cheap until you actually serve. The server is started via `legumista mcp`.
 """
 
+import json
+import logging
 import os
 
 
@@ -38,12 +40,130 @@ def _normalize_params(schema: dict) -> dict:
     return params
 
 
+_log = logging.getLogger(__name__)
+
+# The title each client shows for a tool, and both directories list. Without one,
+# FastMCP derives "Ncbi Datasets" or "Lis Find" from the name. Every tool needs an entry:
+# a test checks it.
+TITLES = {
+    "lis_find": "Find LIS datasets",
+    "lis_files": "LIS collection record and files",
+    "lis_gene": "Look up an LIS gene",
+    "lis_synteny": "Synteny between LIS assemblies",
+    "mine_gene": "Gene records in the LIS mines",
+    "mine_gene_symbol": "Gene name to gene IDs",
+    "mine_gene_family_members": "Gene family members",
+    "mine_gene_search": "Find genes by function",
+    "mine_search": "LIS mine keyword search",
+    "mine_trait": "Trait QTLs and GWAS",
+    "mine_marker_position": "Marker positions",
+    "read_region": "Read a file at a locus",
+    "samtools": "samtools (alignments)",
+    "bcftools": "bcftools (variants)",
+    "tabix_index": "Index a file (bgzip and tabix)",
+    "extract_features": "Extract gene sequences",
+    "jbrowse_link": "JBrowse genome browser link",
+    "gcv_link": "Genome Context Viewer link",
+    "paper_search": "Search the literature",
+    "read_paper": "Read a paper",
+    "verify_ids": "Verify identifiers",
+    "ncbi_datasets": "NCBI genome assemblies",
+    "ncbi_entrez": "NCBI Entrez search",
+    "report_data_issue": "Report an LIS data issue",
+}
+_JSON_TYPE = {str: "text", bool: "true/false", int: "an integer", float: "a number",
+              list: "a list", dict: "an object", type(None): "null"}
+_SCHEMA_TYPE = {"string": "text", "integer": "an integer", "number": "a number",
+                "boolean": "true or false", "array": "a list", "object": "an object"}
+
+
+def _coerce_scalars(args: dict, props: dict) -> dict:
+    """Numbers and booleans sent as strings ("10", "true"), as some clients send them,
+    become what the schema asks for. Nothing else is guessed: a string where a list is
+    wanted could be one item or a whole command line, so that is reported instead."""
+    out = dict(args)
+    for key, value in args.items():
+        want = (props.get(key) or {}).get("type")
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        try:
+            if want == "integer" and text.lstrip("-").isdigit():
+                out[key] = int(text)
+            elif want == "number":
+                out[key] = float(text)
+            elif want == "boolean" and text.lower() in ("true", "false"):
+                out[key] = text.lower() == "true"
+        except ValueError:
+            pass
+    return out
+
+
+def _argument_problems(name: str, validator, args: dict) -> list:
+    """What is wrong with the arguments, in words a model can act on. Missing required
+    arguments are left to the tool, whose own message says what the argument is for."""
+    props = validator.schema.get("properties") or {}
+    problems = []
+    for err in sorted(validator.iter_errors(args), key=lambda e: list(e.path)):
+        where = "".join(f"[{p}]" if isinstance(p, int) else (f".{p}" if i else p)
+                        for i, p in enumerate(err.path))
+        if err.validator == "required" and not err.path:
+            continue
+        if err.validator == "additionalProperties" and not err.path:
+            extra = sorted(set(args) - set(props))
+            problems.append(f"{name} takes no argument {', '.join(map(repr, extra))}; "
+                            f"its arguments are {', '.join(props) or 'none'}")
+        elif err.validator == "type":
+            want = err.validator_value
+            want = " or ".join(_SCHEMA_TYPE.get(w, w) for w in
+                               (want if isinstance(want, list) else [want]))
+            got = _JSON_TYPE.get(type(err.instance), type(err.instance).__name__)
+            problems.append(f"'{where or 'arguments'}' must be {want}, not {got} "
+                            f"({json.dumps(err.instance)[:60]})")
+        elif err.validator == "enum":
+            problems.append(f"'{where}' must be one of {', '.join(map(str, err.validator_value))}"
+                            f" (got {json.dumps(err.instance)[:60]})")
+        else:
+            problems.append(f"'{where or 'arguments'}': {err.message[:200]}")
+    return problems[:4]
+
+
+def _guarded(tool):
+    """The handler the server runs for a tool: arguments checked against the tool's own
+    schema first, so a wrongly typed argument gets a reply naming it rather than a Python
+    error, and anything the tool did not anticipate becomes a plain error reply, logged
+    with its traceback here. Both reviews ask for errors a user can act on."""
+    from jsonschema import Draft202012Validator
+
+    from .results import fail
+
+    validator = Draft202012Validator(_normalize_params(tool.parameters))
+    props = validator.schema.get("properties") or {}
+
+    async def run(arguments):
+        if not isinstance(arguments, dict):
+            return fail(f"error: {tool.name} takes an object of named arguments.")
+        args = _coerce_scalars(arguments, props)
+        problems = _argument_problems(tool.name, validator, args)
+        if problems:
+            return fail("error: " + "; ".join(problems) + ". Nothing was run; correct "
+                        "the call and try again.")
+        try:
+            return await tool.run(args)
+        except Exception as exc:  # noqa: BLE001 - every failure becomes a reply
+            _log.exception("tool %s failed", tool.name)  # arguments are not logged
+            return fail(f"error: {tool.name} failed unexpectedly ({type(exc).__name__}: "
+                        f"{str(exc)[:200]}). This is a fault in Legumista, not a finding "
+                        "about the data: tell the user, and do not read it as absence.")
+    return run
+
+
 def annotations_for(tool) -> dict:
     """The MCP tool annotations for a legumista `Tool`: all three hints, set explicitly,
     as both the Anthropic and OpenAI directories require. A tool that cannot write is
     never destructive."""
     read_only = bool(tool.read_only)
-    return {"readOnlyHint": read_only,
+    return {"title": TITLES[tool.name], "readOnlyHint": read_only,
             "destructiveHint": (not read_only) and bool(tool.destructive),
             "openWorldHint": bool(tool.open_world)}
 
@@ -150,9 +270,10 @@ def build_server(name: str = "legumista", *, toolset: str = "full",
     # cannot write, so its users are not prompted.
     _HANDLERS.clear()
     for tool in tools:
-        _HANDLERS[tool.name] = tool.run
+        _HANDLERS[tool.name] = _guarded(tool)
         server.add_tool(Bridge(
             name=tool.name,
+            title=TITLES[tool.name],
             description=toolsets.render(tool.description, served).strip(),
             parameters=_normalize_params(tool.parameters),
             annotations=annotations_for(tool),

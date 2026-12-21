@@ -274,3 +274,80 @@ def test_listen_streams_are_off_unless_the_environment_asks(monkeypatch):
     monkeypatch.setenv("FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN", "true")
     monkeypatch.setattr(fastmcp.settings, "enable_subscriptions_listen", True)
     assert _run(caps()).tools.list_changed is True
+
+
+def _call(name, args, toolset="public"):
+    from fastmcp import Client
+    from legumista_agent.mcp_server import build_server
+
+    async def go():
+        async with Client(build_server(toolset=toolset)) as c:
+            res = await c.call_tool(name, args, raise_on_error=False)
+            return res.is_error, res.content[0].text
+    return asyncio.run(go())
+
+
+def test_a_wrongly_typed_argument_is_named_and_nothing_runs():
+    """A number where text belongs used to reach the handler and come back as
+    "'int' object has no attribute 'strip'"; now the reply names the argument."""
+    err, text = _call("mine_gene", {"gene": 12, "about": "families"})
+    assert err and text.startswith("error: 'gene' must be text, not an integer (12)")
+    assert "Nothing was run" in text and "strip" not in text
+
+
+def test_unknown_arguments_and_bad_choices_list_what_the_tool_takes():
+    err, text = _call("mine_gene", {"gene": "x", "about": "fams", "colour": "red"})
+    assert err and "mine_gene takes no argument 'colour'; its arguments are gene, " in text
+    assert "'about' must be one of families, ontology, proteins, expression" in text
+
+
+def test_numbers_sent_as_text_are_accepted(monkeypatch):
+    """Some clients send "10" for an integer; that is not worth refusing."""
+    from legumista_agent import mcp_server
+    seen = {}
+
+    async def fake(args):
+        seen.update(args)
+        return "ok"
+    monkeypatch.setattr(mcp_server, "_guarded", _wrap_with(mcp_server._guarded, fake))
+    err, text = _call("paper_search", {"query": "soybean", "max_results": "3"})
+    assert not err and text == "ok" and seen["max_results"] == 3
+
+
+def _wrap_with(guarded, handler):
+    """_guarded around a stand-in handler, so the check is tested, not the tool."""
+    def make(tool):
+        import copy
+        stand_in = copy.copy(tool)
+        stand_in.run = handler
+        return guarded(stand_in)
+    return make
+
+
+def test_a_crash_inside_a_tool_becomes_a_plain_error_reply(monkeypatch, caplog):
+    from legumista_agent import mcp_server
+
+    async def boom(args):
+        raise KeyError("columns")
+    monkeypatch.setattr(mcp_server, "_guarded", _wrap_with(mcp_server._guarded, boom))
+    with caplog.at_level("ERROR"):
+        err, text = _call("paper_search", {"query": "soybean"})
+    assert err and text.startswith("error: paper_search failed unexpectedly (KeyError")
+    assert "do not read it as absence" in text
+    assert "tool paper_search failed" in caplog.text  # the traceback stays in the log
+
+
+def test_every_tool_has_a_written_title_in_both_places():
+    """Clients show the title, and both directories list it; FastMCP's derived ones
+    read "Ncbi Datasets". Each tool's title is written, served as the tool's title and
+    in its annotations."""
+    from fastmcp import Client
+    from legumista_agent.mcp_server import TITLES, build_server
+
+    async def titles():
+        async with Client(build_server(toolset="full")) as c:
+            return {t.name: (t.title, _field(t.annotations, "title", "title"))
+                    for t in await c.list_tools()}
+    for name, (title, annotated) in asyncio.run(titles()).items():
+        assert title == annotated == TITLES[name], name
+    assert all(t[0].isupper() or t.split()[0].islower() for t in TITLES.values())

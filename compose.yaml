@@ -66,6 +66,16 @@ services:
       - /tmp:size=512m,mode=1777
       - /work:size=1g,uid=10001,gid=10001,mode=0755
 
+    # Rotate the container's log (one [req] line per request: time, client address,
+    # User-Agent, method and tool, never arguments). Docker rotates by size, not age: at
+    # most 5 files of 10 MB, the oldest deleted first. A time limit, as the privacy policy
+    # states, needs more than this (see docs/marketplace-submission.md, section 5).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
     # The image deliberately ships no HEALTHCHECK, because its default transport is stdio
     # and a baked-in HTTP probe would mark every stdio container unhealthy. Here the
     # transport is known to be http, so the probe belongs. It calls /health, which the

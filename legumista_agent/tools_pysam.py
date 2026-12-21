@@ -1070,8 +1070,9 @@ def bio_tools(allow_write: bool = False) -> list:
                                            if allow_write else "http(s) URLs")
                                         + "; regions are 1-based."}}
     path = {"path": {"type": "string",
-                     "description": f"An indexed file: {where}, with its sibling index "
-                                    "(.fai/.bai/.csi/.tbi) present."}}
+                     "description": f"A FASTA, or a bgzip+tabix file (GFF, BED, VCF…): "
+                                    f"{where}, with its index (.fai, .tbi or .csi) "
+                                    "beside it."}}
     region = {"region": {"type": "string",
                          "description": "samtools-style region, 1-based inclusive: 'seqid', "
                                         "'seqid:start', or 'seqid:start-end'."}}

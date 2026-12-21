@@ -149,8 +149,8 @@ def _find(args) -> str:
     ctl = controller()
     if ctl is None:
         return catalog_unavailable()
-    # genus/species are no longer advertised (taxon takes a genus alone), but a caller
-    # that still sends them is answered rather than refused.
+    # genus/species are no longer advertised (taxon takes a genus alone); the server
+    # refuses them as unknown arguments, naming taxon. Direct callers may still pass them.
     taxon = (args.get("taxon") or "").strip() or " ".join(
         p for p in ((args.get("genus") or "").strip(), (args.get("species") or "").strip())
         if p)
