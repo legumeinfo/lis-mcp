@@ -81,11 +81,12 @@ def test_a_browser_at_the_root_is_sent_to_the_repository(served):
     assert " GET / 302 " in lines[0]
 
 
-def test_the_policy_pages_are_routes(served):
+def test_the_approved_policies_are_published(served):
     client, _ = served
     for path in P.PAGES:
         res = client.get(path)
-        assert res.status_code in (200, 404) and "text/html" in res.headers["content-type"]
+        assert res.status_code == 200, path
+        assert "text/html" in res.headers["content-type"]
     assert client.get("/about").status_code == 404
 
 

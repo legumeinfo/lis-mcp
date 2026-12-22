@@ -1,10 +1,5 @@
 # Legume Information System MCP Server terms of service
 
-> **DRAFT for approval. Not published.** Matt Wiese approves the final text; NCGR may want
-> its counsel to review it, in particular the disclaimer, liability and governing-law
-> sections. The governing-law section follows NCGR's website terms of use. The server
-> serves this page at `/terms-of-service` only once this banner is removed.
-
 Effective 2027-01-01. These terms govern your use of the Legume Information System MCP Server at
 `https://mcp.legumeinfo.org` (the "service"), operated by the National Center for Genome
 Resources (NCGR), a New Mexico nonprofit corporation, for the Legume Information System

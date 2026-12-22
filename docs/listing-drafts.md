@@ -15,8 +15,8 @@
   <https://github.com/legumeinfo/lis-mcp/blob/main/docs/tools.md> for the tools
 - **Support:** <https://github.com/legumeinfo/lis-mcp/issues>, and mwiese@ncgr.org where a
   form asks for an email address
-- **Privacy policy:** <https://mcp.legumeinfo.org/privacy-policy> (live once approved and
-  deployed; see `lis_mcp/pages/privacy-policy.md`)
+- **Privacy policy:** <https://mcp.legumeinfo.org/privacy-policy> (approved 2026-12-22;
+  live once deployed; see `lis_mcp/pages/privacy-policy.md`)
 - **Terms of service:** <https://mcp.legumeinfo.org/terms-of-service> (likewise)
 - **Category:** Science / Scientific Research
 - **Example prompts** (OpenAI `defaultPrompt`, ≤128 characters each; Anthropic asks for at

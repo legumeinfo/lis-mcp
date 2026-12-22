@@ -149,13 +149,13 @@ These are changes to mcp.legumeinfo.org. Each needs explicit approval from whoev
 
 ## 5. Pages to publish
 
-- [ ] **[A+O] Privacy policy (HTTPS URL).** Draft 2026-12-21: `lis_mcp/pages/privacy-policy.md`, awaiting approval; operator NCGR, contact mwiese@ncgr.org, effective 2027-01-01, logs kept 14 days. Since 2026-12-22 the server publishes it at `https://mcp.legumeinfo.org/privacy-policy` once its draft banner is removed, and enforces the 14 days itself (`LIS_MCP_LOG_DIR`: daily files, deleted by age). It must cover what you collect, how you use it, how you store it and how long you keep it, who else receives data, and a contact. Write it from what the code actually does:
+- [ ] **[A+O] Privacy policy (HTTPS URL).** `lis_mcp/pages/privacy-policy.md`, drafted 2026-12-21, approved 2026-12-22; operator NCGR, contact mwiese@ncgr.org, effective 2027-01-01, logs kept 14 days. Since 2026-12-22 the server publishes it at `https://mcp.legumeinfo.org/privacy-policy` (live once deployed), and enforces the 14 days itself (`LIS_MCP_LOG_DIR`: daily files, deleted by age). It must cover what you collect, how you use it, how you store it and how long you keep it, who else receives data, and a contact. Write it from what the code actually does:
   - **The request log.** According to `lis_mcp/request_log.py`, it records each caller's IP address as reported by Cloudflare, the browser string, the JSON-RPC method and the tool name.
   - **Cloudflare**, which sits in front of the server.
   - **Outside services that receive users' queries:** NCBI and EDirect, OpenAlex, Crossref (including the contact email sent for the polite pool), Europe PMC, Unpaywall, and remote data hosts reached through htslib.
   - **How long logs are kept.** 14 days, enforced by the server's daily log files (set in `compose.yaml`).
   - **[O]** No undisclosed tracking or metadata collection (G 4.3).
-- [ ] **[O] Terms of service (HTTPS URL).** Required by OpenAI for MCP review (all four listing URLs are: website, support, privacy policy, terms). Anthropic's form doesn't ask for one. Draft 2026-12-21: `lis_mcp/pages/terms-of-service.md`, awaiting approval, published at `https://mcp.legumeinfo.org/terms-of-service` once its banner is removed; governing law New Mexico (added 2026-12-22, following NCGR's website terms of use).
+- [ ] **[O] Terms of service (HTTPS URL).** Required by OpenAI for MCP review (all four listing URLs are: website, support, privacy policy, terms). Anthropic's form doesn't ask for one. `lis_mcp/pages/terms-of-service.md`, drafted 2026-12-21, approved 2026-12-22, published at `https://mcp.legumeinfo.org/terms-of-service` (live once deployed); governing law New Mexico (added 2026-12-22, following NCGR's website terms of use).
 - [ ] **[A+O] Support contact.** The OpenAI draft uses `https://github.com/legumeinfo/lis-mcp/issues`. The docs don't say whether Anthropic accepts a URL or needs an email address.
 - [ ] **[A+O] Public documentation.** The GitHub README and `docs/tools.md` probably qualify. Neither platform says what counts.
 - [ ] **[A+O] Website:** `https://www.legumeinfo.org`, as in the OpenAI draft.

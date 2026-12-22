@@ -1,8 +1,5 @@
 # Legume Information System MCP Server privacy policy
 
-> **DRAFT for approval. Not published.** Matt Wiese approves the final text. The server
-> serves this page at `/privacy-policy` only once this banner is removed.
-
 Effective 2027-01-01. Operated by the National Center for Genome Resources (NCGR), a New
 Mexico nonprofit corporation, for the Legume Information System (LIS).
 
