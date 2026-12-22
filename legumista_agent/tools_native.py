@@ -21,6 +21,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -175,6 +176,102 @@ def _get_bytes(url: str, limit: int = 40_000_000) -> bytes:
                                                "Accept": "*/*"})
     with _open_guarded(req, HTTP_TIMEOUT) as resp:
         return resp.read(limit)
+
+
+def _get_doc(url: str, limit: int = 40_000_000):
+    """Fetch a paper's URL: (bytes, the URL it ended at after redirects, Content-Type)."""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": config.user_agent(mailto=True),
+        "Accept": "application/pdf,text/html;q=0.9,*/*;q=0.5"})
+    with _open_guarded(req, HTTP_TIMEOUT) as resp:
+        return resp.read(limit), resp.geturl(), resp.headers.get("Content-Type", "")
+
+
+class _ArticlePage(HTMLParser):
+    """An article's web page: the PDF it names for indexers (`citation_pdf_url`, the
+    Highwire tag publishers and repositories set so Google Scholar finds the PDF), and
+    its readable text, script, style and page furniture left out."""
+
+    _SKIP = {"script", "style", "noscript", "svg", "nav", "header", "footer", "form",
+             "button", "select", "template", "iframe"}
+    _BLOCK = {"p", "div", "section", "article", "li", "tr", "br", "h1", "h2", "h3", "h4",
+              "h5", "h6", "table", "figcaption", "caption", "dd", "dt", "blockquote"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.pdf_url, self.title, self._skip, self._in_title, self._parts = "", "", 0, False, []
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "meta" and a.get("name", "").lower() == "citation_pdf_url" \
+                and not self.pdf_url:
+            self.pdf_url = a.get("content", "").strip()
+        elif tag == "title":
+            self._in_title = True
+        if tag in self._SKIP:
+            self._skip += 1
+        elif tag in self._BLOCK:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self._SKIP and self._skip:
+            self._skip -= 1
+        elif tag == "title":
+            self._in_title = False
+        elif tag in self._BLOCK:
+            self._parts.append("\n")
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self._skip:
+            self._parts.append(data)
+
+    def text(self) -> str:
+        lines = (" ".join(line.split()) for line in "".join(self._parts).splitlines())
+        return "\n".join(line for line in lines if line)
+
+
+_WEB_PART = 15_000     # characters per "page" of a web page read as text
+
+
+def _load_paper(url: str, web_pages: bool):
+    """(kind, payload, url, error) for a paper's URL: kind 'pdf' with the PDF's bytes, or
+    'html' with a web page's text (only when `web_pages`). An article page is followed to
+    the PDF it names, so a landing page from any source still reads as the paper; without
+    `web_pages`, nothing but a PDF is ever returned, so this is never a general web
+    fetch."""
+    try:
+        data, final, ctype = _get_doc(url)
+    except Exception as e:  # noqa: BLE001
+        return None, None, url, f"error: download failed: {type(e).__name__}: {e}"
+    if data[:5].startswith(b"%PDF"):
+        return "pdf", data, final, None
+    head = data[:2048].lower()
+    if "html" not in ctype.lower() and b"<html" not in head and b"<!doctype html" not in head:
+        return None, None, final, (f"error: {final} returned neither a PDF nor a web page "
+                                   f"({ctype or 'no content type'}).")
+    page = _ArticlePage()
+    try:
+        page.feed(data.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - a malformed page still has whatever was parsed
+        pass
+    named = urllib.parse.urljoin(final, page.pdf_url) if page.pdf_url else ""
+    why = ""
+    if named:
+        try:
+            pdf, pdf_final, _ = _get_doc(named)
+            if pdf[:5].startswith(b"%PDF"):
+                return "pdf", pdf, pdf_final, None
+            why = f", and the PDF it names ({named}) did not come back as a PDF"
+        except Exception as e:  # noqa: BLE001
+            why = f", and the PDF it names ({named}) could not be fetched ({type(e).__name__})"
+    text = page.text()
+    if web_pages and text.strip():
+        return "html", text, final, None
+    return None, None, final, (f"error: {final} is a web page, not a PDF"
+                               + (why or ", and it names no PDF (citation_pdf_url)")
+                               + ". Pass the paper's DOI, or a direct link to its PDF.")
 
 
 def _reconstruct_abstract(inv_index) -> str:
@@ -388,25 +485,60 @@ def _oa_pdf_url(doi: str, work=None):
     return "", failures
 
 
-def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1, work=None):
-    """Resolve/download an OA PDF and extract text page by page. Returns
-    (pages, source_url, n_pages, first_page, error) where `pages` is a list of
-    (page_number, text) — error is None on success."""
+def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1, work=None,
+                    web_pages=False):
+    """Resolve and download a paper and extract its text page by page. Returns
+    (pages, source, n_pages, first_page, error) where `pages` is a list of
+    (page_number, text) and error is None on success.
+
+    A DOI is read from the open-access PDF OpenAlex or Unpaywall lists, else from the PDF
+    the publisher's article page names (doi.org, then `citation_pdf_url`). A URL may be
+    a PDF or an article page naming one. With `web_pages` (the full toolset), a page that
+    names no PDF is read as text, in parts of _WEB_PART characters standing for pages;
+    `source` then says so."""
     url = (url or "").strip()
     doi = _norm_doi(doi or "")
     if not url and not doi:
         return None, "", 0, 0, "error: provide 'doi' or 'url'"
-    if not url:
-        url, failures = _oa_pdf_url(doi, work)
-        if not url and len(failures) == 2:
-            return None, "", 0, 0, ("error: could not check for an open-access PDF of "
-                                    f"doi:{doi} — {'; '.join(failures)}. This says nothing "
-                                    "about whether one exists; retry later.")
-        if not url:
-            partial = (f" (the {failures[0]} lookup failed, so a copy may still exist)"
-                       if failures else "")
-            return None, "", 0, 0, (f"No open-access PDF is listed for doi:{doi}{partial}. "
-                                    "read_paper without text gives its abstract.")
+    note = ""
+    if url:
+        kind, payload, url, err = _load_paper(url, web_pages)
+        if err:
+            return None, url, 0, 0, err
+    else:
+        listed, failures = _oa_pdf_url(doi, work)
+        kind = None
+        if listed:
+            kind, payload, url, err = _load_paper(listed, False)
+            if err:
+                return None, listed, 0, 0, err.replace("error: ", "error: the listed "
+                                                       "open-access copy: ", 1)
+        else:
+            kind, payload, landing, err = _load_paper(f"https://doi.org/{doi}", web_pages)
+            if kind:
+                url = landing
+                note = (" (the PDF the publisher's article page names; OpenAlex and "
+                        "Unpaywall list no open-access copy)" if kind == "pdf" else "")
+            elif len(failures) == 2:
+                return None, "", 0, 0, ("error: could not check for an open-access PDF "
+                                        f"of doi:{doi} — {'; '.join(failures)}; the "
+                                        "publisher's page gave none either. This says "
+                                        "nothing about whether one exists; retry later.")
+            else:
+                partial = (f" (the {failures[0]} lookup failed, so a copy may still exist)"
+                           if failures else "")
+                return None, "", 0, 0, (f"No open-access PDF is listed for doi:{doi}"
+                                        f"{partial}, and the publisher's page offered none "
+                                        "this server could read. read_paper without text "
+                                        "gives its abstract.")
+    if kind == "html":
+        parts = [payload[i:i + _WEB_PART] for i in range(0, len(payload), _WEB_PART)] or [""]
+        npages = len(parts)
+        first = max(1, min(int(start_page or 1), npages))
+        last = npages if max_pages is None else min(npages, first - 1 + int(max_pages))
+        pages = [(i + 1, parts[i]) for i in range(first - 1, last)]
+        return (pages, f"{url} (a web page, not a PDF: a 'page' here is a part of "
+                f"{_WEB_PART:,} characters; cite the URL)", npages, first, None)
     try:
         from pypdf import PdfReader
         # pypdf logs a warning for each font it cannot fully decode (hundreds a day on a
@@ -415,28 +547,20 @@ def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1, work=None):
     except ModuleNotFoundError:
         return None, url, 0, 0, "error: needs the 'pypdf' package (pip install pypdf)"
     try:
-        data = _get_bytes(url)
-    except Exception as e:  # noqa: BLE001
-        return None, url, 0, 0, f"error: PDF download failed: {type(e).__name__}: {e}"
-    if not data[:5].startswith(b"%PDF"):
-        return None, url, 0, 0, (f"error: {url} did not return a PDF (got "
-                                 f"{data[:60].decode('latin-1', 'replace')!r}…). "
-                                 "It may be a landing page.")
-    try:
-        reader = PdfReader(io.BytesIO(data))
+        reader = PdfReader(io.BytesIO(payload))
     except Exception as e:  # noqa: BLE001
         return None, url, 0, 0, f"error: could not parse PDF: {type(e).__name__}: {e}"
     npages = len(reader.pages)
     first = max(1, min(int(start_page or 1), npages or 1))
     last = npages if max_pages is None else min(npages, first - 1 + int(max_pages))
     pages = [(i + 1, reader.pages[i].extract_text() or "") for i in range(first - 1, last)]
-    return pages, url, npages, first, None
+    return pages, url + note, npages, first, None
 
 
 _MAX_HITS = 100
 
 
-def _read_paper(args):
+def _read_paper(args, web_pages=False):
     """One paper. By DOI alone: its record (abstract, identifiers, retraction status from
     OpenAlex and Crossref) and whether an open-access PDF is listed, with no download.
     With `text`, `pattern` or `start_page` (or a PDF `url`): the PDF's text, or only the
@@ -476,7 +600,7 @@ def _read_paper(args):
     # to put in context — hence the different max_pages defaults.
     pages, url, npages, first, err = _fetch_pdf_text(
         doi, url, args.get("max_pages") or (None if rx else 30),
-        start_page=args.get("start_page") or 1, work=work)
+        start_page=args.get("start_page") or 1, work=work, web_pages=web_pages)
     header = _text_header(doi, record, paper) + "\n\n" if doi else ""
     if err:
         return err if err.startswith("error") else header + err
@@ -1061,9 +1185,22 @@ def _mk(name, description, params, sync_fn, read_only=True):
                 read_only=read_only, run=run)
 
 
-def native_tools() -> list:
+def native_tools(web_pages: bool = False) -> list:
     """The in-package research toolset exposed to the model (all read-only). An NCBI
-    tool is left out where its programs are not installed."""
+    tool is left out where its programs are not installed. `web_pages` (the full
+    toolset) lets read_paper read a web page that names no PDF as text; without it,
+    read_paper returns only PDFs, so the public server is never a general web fetch."""
+    from functools import partial
+    if web_pages:
+        url_doc = ("Any http(s) URL: a PDF; an article page, read as the PDF it names "
+                   "(citation_pdf_url); or any other web page, read as text.")
+        url_line = ("A url may be any web page: one that names its PDF (as article pages "
+                    "do for indexers) is read as that PDF, any other as text. ")
+    else:
+        url_doc = ("A paper's PDF, or its article page on any site, read as the PDF the "
+                   "page names (citation_pdf_url). Other web pages are refused.")
+        url_line = ("A url may be a PDF or a paper's article page from any source, which "
+                    "is read as the PDF it names; nothing but a PDF is returned. ")
     q = {"query": {"type": "string",
                    "description": "Natural-language topic or keywords to search for."},
          "max_results": {"type": "integer",
@@ -1075,9 +1212,11 @@ def native_tools() -> list:
             "an open-access PDF is listed. A DOI OpenAlex lacks is checked at Crossref "
             "and doi.org, so 'does not exist' and 'not indexed' stay distinct. Every "
             "LIS publication_doi, and each DOI lis_files lists to cite, can be looked up "
-            "here. With text: true (or a PDF url), the open-access full text, labelled "
-            "by page (cite passages as p. N), up to 30 pages; a capped read names the "
-            "start_page to continue from. With pattern (a regex), only matching lines, "
+            "here. With text: true (or a url), the full text, labelled by page (cite "
+            "passages as p. N), up to 30 pages; a capped read names the start_page to "
+            "continue from. A DOI is read from the open-access copy OpenAlex or "
+            "Unpaywall lists, else from the PDF its publisher's page names. " + url_line +
+            "With pattern (a regex), only matching lines, "
             "with page and context, from every page: the way to pull one figure or "
             "table. Each read starts with the paper's retraction status. Image-only "
             "PDFs yield no text.",
@@ -1089,8 +1228,7 @@ def native_tools() -> list:
                                      "description": "Read the open-access full text "
                                                     "(default: false, the record only)."},
                             "url": {"type": "string",
-                                    "description": "Direct http(s) URL of a PDF, to "
-                                                   "read without a DOI."},
+                                    "description": url_doc + " To read without a DOI."},
                             "pattern": {"type": "string",
                                         "description": "Regex; return only matching "
                                                        "lines (implies text)."},
@@ -1107,7 +1245,7 @@ def native_tools() -> list:
                             "context": {"type": "integer",
                                         "description": "Lines of context around each "
                                                        "pattern hit, 0-5 (default 1)."}}},
-            _read_paper),
+            partial(_read_paper, web_pages=web_pages)),
         _mk("ncbi_datasets",
             "Public NCBI genome assemblies for a taxon (with taxon): accession, assembly "
             "level, contig N50, date, BioProject, organism, most complete first, at "

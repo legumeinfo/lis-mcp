@@ -61,7 +61,7 @@ the mine, or mines, that hold it.
 | Tool | What it does |
 | --- | --- |
 | `mine_search` | Runs a mine's keyword search, as its search box does, with counts by category and organism. |
-| `mine_gene_search` | Finds genes or gene families whose description contains a phrase, such as a function. |
+| `mine_gene_description` | Finds genes or gene families whose description contains a phrase, such as a protein name. Descriptions are mostly assigned automatically from similar genes in other species, so a hit is a candidate. |
 | `mine_gene_symbol` | Turns a gene symbol, locus name or synonym into gene IDs. |
 | `mine_gene` | Lists one kind of a gene's records, chosen with `about`: its gene families, its GO and other ontology terms, its proteins (with length and molecular weight), or its expression across samples, highest first. |
 | `mine_gene_family_members` | Finds a gene's homologs in other species through its gene family, optionally in one species only. Membership of the same family shows homology. It does not show orthology. |
@@ -107,7 +107,7 @@ and on any server serving the public toolset, they only read.
 | Tool | What it does |
 | --- | --- |
 | `paper_search` | Searches OpenAlex, Crossref and Europe PMC (with PubMed, Agricola and preprint servers) at once, and flags retractions and preprints. A query in Europe PMC's field syntax, such as `SRC:AGR` for Agricola, searches Europe PMC alone. |
-| `read_paper` | One paper by DOI: abstract, identifiers, retraction status and whether an open-access PDF exists. With `text` it reads the full text page by page (or by PDF URL); with `pattern` it returns only matching lines. Every full-text read starts with the paper's retraction status. |
+| `read_paper` | One paper by DOI: abstract, identifiers, retraction status and whether an open-access PDF exists. With `text` it reads the full text page by page, from the open-access copy or the PDF the publisher's page names, or from a URL: a PDF or an article page (a server you run yourself also reads other web pages as text); with `pattern` it returns only matching lines. Every full-text read starts with the paper's retraction status. |
 | `ncbi_datasets` | Given a taxon, lists NCBI's public genome assemblies for it, most complete first. Given `args`, runs NCBI's `datasets` command (read-only) for gene, taxonomy and single-assembly detail. |
 | `ncbi_entrez` | Searches an Entrez database through NCBI's EDirect. SRA runs and NCBI Gene records come back as tables (the gene table includes aliases, which often name another annotation's locus); other databases return raw records. |
 

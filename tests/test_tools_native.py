@@ -201,7 +201,7 @@ def _stub_pdf(monkeypatch, text, npages=12):
     calls = []
     page_texts = [text] if isinstance(text, str) else list(text)
 
-    def fake(doi, url, max_pages, start_page=1, work=None):
+    def fake(doi, url, max_pages, start_page=1, work=None, **_kw):
         calls.append({"doi": doi, "url": url, "max_pages": max_pages,
                       "start_page": start_page})
         pages = [(i, t) for i, t in enumerate(page_texts, 1)][start_page - 1:]
@@ -699,7 +699,7 @@ def test_a_full_text_read_names_a_retraction_and_reuses_the_record(monkeypatch):
     urls = _stub_record(monkeypatch, _RETRACTED)
     seen = {}
 
-    def fake_pdf(doi, url, max_pages, start_page=1, work=None):
+    def fake_pdf(doi, url, max_pages, start_page=1, work=None, **_kw):
         seen["work"] = work
         return [(1, "The contig N50 was 1.2 Mb")], "https://example.org/r.pdf", 1, 1, None
     monkeypatch.setattr(N, "_fetch_pdf_text", fake_pdf)
@@ -756,3 +756,89 @@ def test_edirect_never_builds_a_contact_address_from_the_user_and_host(monkeypat
     monkeypatch.setenv("EMAIL", "set-for-edirect@example.org")
     N._exec(["esearch"])
     assert seen["EMAIL"] == "set-for-edirect@example.org"
+
+
+# --- read_paper: article pages, and web pages in the full toolset ---------------------
+def _blank_pdf() -> bytes:
+    import io
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    w.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+_LANDING = (b"<!doctype html><html><head><title>A cowpea paper</title>"
+            b"<meta name='citation_pdf_url' content='/content/paper.pdf'>"
+            b"<script>var tracker = 1;</script></head><body><nav>Home | Journals</nav>"
+            b"<h1>Drought in cowpea</h1><p>We measured  leaf water.</p></body></html>")
+_PLAIN = _LANDING.replace(b"<meta name='citation_pdf_url' content='/content/paper.pdf'>", b"")
+
+
+def _serve(monkeypatch, pages):
+    """Stub _get_doc with a URL -> (bytes, content type) map; returns the fetch log."""
+    log = []
+
+    def fake(url, limit=0):
+        log.append(url)
+        if url not in pages:
+            raise OSError("404")
+        body, ctype = pages[url]
+        return body, url, ctype
+    monkeypatch.setattr(N, "_get_doc", fake)
+    return log
+
+
+def test_an_article_page_is_read_as_the_pdf_it_names(monkeypatch):
+    """A landing page from any source (another connector, a search hit) reads as the
+    paper: the citation_pdf_url publishers set for indexers, resolved against the page."""
+    log = _serve(monkeypatch, {
+        "https://journal.example/article/1": (_LANDING, "text/html; charset=utf-8"),
+        "https://journal.example/content/paper.pdf": (_blank_pdf(), "application/pdf")})
+    pages, source, npages, _f, err = N._fetch_pdf_text("", "https://journal.example/article/1", 30)
+    assert err is None and npages == 1 and source == "https://journal.example/content/paper.pdf"
+    assert log == ["https://journal.example/article/1", "https://journal.example/content/paper.pdf"]
+
+
+def test_the_public_reader_returns_nothing_but_pdfs(monkeypatch):
+    """Without a PDF to follow, a web page is refused: the public server is a paper
+    reader, never a general web fetch."""
+    _serve(monkeypatch, {"https://site.example/page": (_PLAIN, "text/html")})
+    pages, _s, _n, _f, err = N._fetch_pdf_text("", "https://site.example/page", 30)
+    assert pages is None and err.startswith("error: https://site.example/page is a web page")
+    assert "names no PDF (citation_pdf_url)" in err and "We measured" not in err
+    _serve(monkeypatch, {"https://site.example/x.zip": (b"PK\x03\x04", "application/zip")})
+    assert "neither a PDF nor a web page (application/zip)" in N._fetch_pdf_text(
+        "", "https://site.example/x.zip", 30)[4]
+
+
+def test_the_full_toolset_reads_any_web_page_as_text(monkeypatch):
+    _serve(monkeypatch, {"https://site.example/page": (_PLAIN, "text/html")})
+    pages, source, npages, _f, err = N._fetch_pdf_text(
+        "", "https://site.example/page", 30, web_pages=True)
+    assert err is None and npages == 1 and "a web page, not a PDF" in source
+    text = pages[0][1]
+    assert "Drought in cowpea\nWe measured leaf water." in text
+    assert "tracker" not in text and "Journals" not in text      # script and nav left out
+
+
+def test_a_doi_with_no_listed_copy_is_tried_at_the_publishers_page(monkeypatch):
+    monkeypatch.setattr(N, "_oa_pdf_url", lambda doi, work=None: ("", []))
+    _serve(monkeypatch, {
+        "https://doi.org/10.1/x": (_LANDING, "text/html"),
+        "https://doi.org/content/paper.pdf": (_blank_pdf(), "application/pdf")})
+    pages, source, _n, _f, err = N._fetch_pdf_text("10.1/x", "", 30)
+    assert err is None and source.startswith("https://doi.org/content/paper.pdf")
+    assert "OpenAlex and Unpaywall list no open-access copy" in source
+    _serve(monkeypatch, {"https://doi.org/10.1/x": (_PLAIN, "text/html")})
+    err = N._fetch_pdf_text("10.1/x", "", 30)[4]
+    assert err.startswith("No open-access PDF is listed for doi:10.1/x")
+    assert "the publisher's page offered none" in err
+
+
+def test_read_paper_says_per_toolset_what_a_url_may_be():
+    public = next(t for t in N.native_tools() if t.name == "read_paper")
+    full = next(t for t in N.native_tools(web_pages=True) if t.name == "read_paper")
+    assert "Other web pages are refused" in public.parameters["properties"]["url"]["description"]
+    assert "any other web page, read as text" in full.parameters["properties"]["url"]["description"]

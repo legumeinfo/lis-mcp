@@ -59,7 +59,7 @@ This server can write into its workspace. <!-- requires: tabix_index -->
 | One collection's record, files, what to cite | `lis_files` |
 | One gene by ID, name or symbol | `lis_gene`, `mine_gene_symbol` |
 | A gene list (a selector: IDs, region, family, NCBI IDs) | `lis_gene` with `genes`; then `extract_features`, `jbrowse_link`, `gcv_link` |
-| Genes or families by function | `mine_gene_search` |
+| Genes or families by description text | `mine_gene_description` |
 | Anything a mine holds, with counts | `mine_search` |
 | A gene's families, GO, proteins, expression | `mine_gene` (`about`) |
 | A gene's homologs across legumes | `mine_gene_family_members` |

@@ -1974,7 +1974,7 @@ def _keyword_search(args) -> str:
     legumemine and, for one species or genus, that genus's own mine, each in full, then
     merged.
 
-    Not mine_gene_search's substring match on descriptions. Keyword search matches
+    Not mine_gene_description's substring match on descriptions. Keyword search matches
     whole words, so a count can differ from the substring count for the same phrase;
     the reply says which one ran. The search can filter only by organism, so a genus
     in legumemine is searched once per species of it."""
@@ -2041,7 +2041,7 @@ def _keyword_search(args) -> str:
         if per:
             counts.append(f"{name} — " + "; ".join(per))
     tail = counts + ["Whole words in any indexed field: 'kinase-like' is another word, so "
-                     "this can count fewer than mine_gene_search's substring match."]
+                     "this can count fewer than mine_gene_description's substring match."]
     if any(_BRACKET_RE.search(str(row[5])) for row, _held in items):
         tail.append(_BRACKET_NOTE)
     if not items and any(not f.error for f in fetched) and \
@@ -2433,7 +2433,7 @@ _DESCRIPTION_NOTES = {
     "mine_trait": ((), (_GENUS_ONLY_NOTE,)),
     "mine_marker_position": ((), (_GENUS_ONLY_NOTE,)),
     "mine_search": ((_TAXON_NOTE,), (_BREEDING_NOTE, _ID_SPELLING_NOTE)),
-    "mine_gene_search": ((_TAXON_NOTE,), (_ID_SPELLING_NOTE,)),
+    "mine_gene_description": ((_TAXON_NOTE,), (_ID_SPELLING_NOTE,)),
     "mine_gene_symbol": ((_TAXON_NOTE,), (_SYMBOL_NOTE, _ID_SPELLING_NOTE)),
     "mine_gene": ((_TAXON_NOTE,), (_PER_GENE_NOTE, _EXPRESSION_NOTE)),
 }
@@ -2527,8 +2527,8 @@ def mine_tools() -> list:
                                                   "annotation version, e.g. 'ann1'."},
              **_ASSEMBLY_ARGS},
             _gene_family_members, required=()),
-        _mk("mine_gene_search",
-            "From a function to genes: genes, or with search='families' gene families, "
+        _mk("mine_gene_description",
+            "From description text to genes: genes, or with search='families' gene families, "
             "whose description contains a phrase as a substring, so it also matches "
             "inside longer words (a '-like' form included). Use full product names, "
             "not abbreviations; the reply names the longer words a phrase occurs only "
@@ -2552,7 +2552,7 @@ def mine_tools() -> list:
             "every indexed class and field (genes, proteins, families, QTL, ontology "
             "terms…), with quoted phrases, OR, AND NOT and a trailing *. A phrase does "
             "not match inside a longer word, so its counts differ from "
-            "mine_gene_search's substring match. Gives each mine's total and counts by "
+            "mine_gene_description's substring match. Gives each mine's total and counts by "
             "category and organism, as a mine's results page does; category narrows "
             "to one of them.",
             {"query": {"type": "string",

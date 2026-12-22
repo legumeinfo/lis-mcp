@@ -71,7 +71,9 @@ chosen.]
     sequencing-run and other Entrez records;
   - OpenAlex, Crossref, Europe PMC, Unpaywall and doi.org, for literature searches, paper
     records, open-access full text and identifier checks;
-  - for a paper's full text or a data file given by web address, the host at that address.
+  - for a paper's full text, the publisher or repository holding it (reached through its
+    DOI or the web address given); for a data file given by web address, the host at
+    that address.
 
   The polite-use contact address some of these services ask for is the operator's, not
   yours. Each service handles the requests it receives under its own policy.

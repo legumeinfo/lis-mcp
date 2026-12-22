@@ -46,14 +46,14 @@ _log = logging.getLogger(__name__)
 # FastMCP derives "Ncbi Datasets" or "Lis Find" from the name. Every tool needs an entry:
 # a test checks it.
 TITLES = {
-    "lis_find": "Find LIS datasets",
+    "lis_find": "Find LIS collections",
     "lis_files": "LIS collection record and files",
     "lis_gene": "Look up an LIS gene",
     "lis_synteny": "Synteny between LIS assemblies",
     "mine_gene": "Gene records in the LIS mines",
     "mine_gene_symbol": "Gene name to gene IDs",
     "mine_gene_family_members": "Gene family members",
-    "mine_gene_search": "Find genes by function",
+    "mine_gene_description": "Find genes by description",
     "mine_search": "LIS mine keyword search",
     "mine_trait": "Trait QTLs and GWAS",
     "mine_marker_position": "Marker positions",
@@ -207,7 +207,7 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
         raise ValueError(f"unknown toolset {toolset!r}")
     allow_write = toolsets.writes(toolset)
     return toolsets.select(
-        native_tools() + lis_tools() + mine_tools()
+        native_tools(web_pages=toolset == "full") + lis_tools() + mine_tools()
         + bio_tools(allow_write=allow_write) + extract_tools(allow_write=allow_write)
         + browser_tools() + report_tools(allow_report=allow_report) + verify_tools(),
         toolset)

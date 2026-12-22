@@ -353,7 +353,7 @@ def test_tools_are_read_only_and_well_formed():
     tools = M.mine_tools()
     assert {t.name for t in tools} == {
         "mine_gene", "mine_gene_symbol", "mine_gene_family_members",
-        "mine_gene_search", "mine_search", "mine_trait", "mine_marker_position"}
+        "mine_gene_description", "mine_search", "mine_trait", "mine_marker_position"}
     for t in tools:
         assert t.read_only is True
         assert t.parameters.get("additionalProperties") is False
@@ -362,7 +362,7 @@ def test_tools_are_read_only_and_well_formed():
             assert req in t.parameters["properties"], (t.name, req)
     by_name = {t.name: t for t in tools}
     assert by_name["mine_gene_symbol"].parameters["required"] == ["symbol"]
-    assert by_name["mine_gene_search"].parameters["required"] == ["query"]
+    assert by_name["mine_gene_description"].parameters["required"] == ["query"]
     assert by_name["mine_trait"].parameters["required"] == ["trait"]
     assert by_name["mine_gene"].parameters["required"] == ["gene", "about"]
     assert by_name["mine_marker_position"].parameters["required"] == ["marker"]

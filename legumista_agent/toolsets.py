@@ -43,7 +43,7 @@ PUBLIC_TOOLS = frozenset({
     "lis_find", "lis_files", "lis_gene", "lis_synteny",
     "extract_features", "jbrowse_link", "gcv_link",
     # LIS mines
-    "mine_search", "mine_gene_search", "mine_gene_symbol", "mine_gene",
+    "mine_search", "mine_gene_description", "mine_gene_symbol", "mine_gene",
     "mine_gene_family_members", "mine_trait", "mine_marker_position",
     # Reading inside LIS's indexed files (read subcommands only: public never writes)
     "samtools", "bcftools", "read_region",
