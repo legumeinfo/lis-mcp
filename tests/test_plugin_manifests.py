@@ -70,3 +70,14 @@ def test_the_dev_config_at_the_root_is_untouched():
     configs live in plugins/lis."""
     assert _json(ROOT / ".mcp.json")["mcpServers"] == {
         "lis-mcp-dev": {"command": "lis-mcp"}}
+
+
+def test_the_plugin_versions_follow_the_package():
+    """The plugins release with the server, so both manifests carry pyproject's version."""
+    import json
+    import pathlib
+    import tomllib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    for manifest in ("plugins/lis/plugin.json", "plugins/lis/.claude-plugin/plugin.json"):
+        assert json.loads((root / manifest).read_text())["version"] == version, manifest

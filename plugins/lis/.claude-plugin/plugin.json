@@ -1,6 +1,6 @@
 {
   "name": "lis",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Official tools from the Legume Information System (LIS): search LIS data, NCBI and research literature for evidence about legume genes, genomes and traits.",
   "author": {
     "name": "NCGR",
