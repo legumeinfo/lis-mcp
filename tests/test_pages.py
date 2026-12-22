@@ -144,3 +144,16 @@ def test_log_days_must_be_a_positive_whole_number(monkeypatch):
         R.log_days()
     monkeypatch.setenv("LIS_MCP_LOG_DAYS", "7")
     assert R.log_days() == 7
+
+
+def test_the_plugin_manifests_link_the_served_policies():
+    """The listings' policy URLs must be pages this server serves at its public address."""
+    import json
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1] / "plugins" / "lis"
+    openai = json.loads((root / "plugin.json").read_text())["extensions"]["com.openai"]["interface"]
+    claude = json.loads((root / ".claude-plugin" / "plugin.json").read_text())
+    base = "https://mcp.legumeinfo.org"
+    assert openai["privacyPolicyURL"] == claude["privacyPolicyUrl"] == base + "/privacy-policy"
+    assert openai["termsOfServiceURL"] == base + "/terms-of-service"
+    assert {"/privacy-policy", "/terms-of-service"} == set(P.PAGES)

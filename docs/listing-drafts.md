@@ -16,8 +16,10 @@
 - **Support:** <https://github.com/legumeinfo/lis-mcp/issues>, and mwiese@ncgr.org where a
   form asks for an email address
 - **Privacy policy:** <https://mcp.legumeinfo.org/privacy-policy> (approved 2026-12-22;
-  live once deployed; see `lis_mcp/pages/privacy-policy.md`)
-- **Terms of service:** <https://mcp.legumeinfo.org/terms-of-service> (likewise)
+  live once deployed; see `lis_mcp/pages/privacy-policy.md`). In both manifests:
+  OpenAI `privacyPolicyURL`, Claude `privacyPolicyUrl`.
+- **Terms of service:** <https://mcp.legumeinfo.org/terms-of-service> (likewise). OpenAI
+  `termsOfServiceURL`; Anthropic's form doesn't ask for one.
 - **Category:** Science / Scientific Research
 - **Example prompts** (OpenAI `defaultPrompt`, ≤128 characters each; Anthropic asks for at
   least 3 that work):
@@ -75,13 +77,14 @@
    tolerance and check none is retracted." The plugin searches three literature indexes,
    reads open-access text and verifies each DOI.
 
-**Data handling** (portal step), from the draft privacy policy:
+**Data handling** (portal step), from the privacy policy:
 
 - **Collected:** one log line per request: time, IP address as reported by Cloudflare,
   User-Agent, protocol method and tool name, a one-way hash of the session ID, response
   status and size. No accounts, cookies or analytics. Tool arguments and replies are not
-  logged.
-- **Retention:** 14 days.
+  logged, except that the record of an unexpected error can occasionally quote part of
+  the request.
+- **Retention:** 14 days, then deleted automatically.
 - **Shared with:** Cloudflare (network and security). The search terms or identifiers in
   a request go to the public services needed to answer it: LIS's Data Store and InterMine
   databases, NCBI, OpenAlex, Crossref, Europe PMC, Unpaywall, doi.org, and the host of a
@@ -135,5 +138,4 @@ built 2026-12-08.
 OpenAI's docs define no field for a negative case's expected refusal, so the reason is in
 each negative case's `description`.
 
-Not yet in the package: `review.demo_recording_url` (after the video is recorded),
-`privacyPolicyURL` and `termsOfServiceURL` (after publication).
+Not yet in the package: `review.demo_recording_url` (after the video is recorded).

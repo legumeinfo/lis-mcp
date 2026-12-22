@@ -46,6 +46,8 @@
         ],
         "websiteURL": "https://www.legumeinfo.org",
         "supportURL": "https://github.com/legumeinfo/lis-mcp/issues",
+        "privacyPolicyURL": "https://mcp.legumeinfo.org/privacy-policy",
+        "termsOfServiceURL": "https://mcp.legumeinfo.org/terms-of-service",
         "logo": "./assets/icon.png",
         "composerIcon": "./assets/icon.png",
         "defaultPrompt": [

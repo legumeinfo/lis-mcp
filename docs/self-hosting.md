@@ -277,22 +277,6 @@ docker compose exec lis-mcp tail -f /var/log/lis-mcp/requests.log
 Docker rotates its own log only by size, so on a public server keep `LIS_MCP_LOG_DIR`
 set: the request lines hold client addresses.
 
-## Web pages and the root address
-
-Over HTTP, the server also serves two pages, rendered from the Markdown files in
-`lis_mcp/pages/`: `/privacy-policy` and `/terms-of-service`. A page that still
-carries its "DRAFT for approval" banner answers `404` until the banner is removed, so
-deploying the code never publishes unapproved text.
-
-At `/`, an MCP client is served MCP, exactly as at `/mcp`, so the server's address works
-without a path. A browser opening `/` is redirected to this project on GitHub. A reverse proxy in front
-of the server should pass every path through unchanged, for example with Apache:
-
-```apache
-ProxyPass        / http://127.0.0.1:8000/
-ProxyPassReverse / http://127.0.0.1:8000/
-```
-
 Clients on protocol version 2025-11-25 or earlier hold a session. The server drops a
 session after 7 days without activity, and the client then opens a new one.
 `LIS_MCP_SESSION_IDLE_TIMEOUT` sets the limit in seconds; `none` keeps sessions until
@@ -301,6 +285,17 @@ hold no session.
 
 The server does not offer `subscriptions/listen` streams, because its tool list does not
 change while it runs. Set `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` to offer them.
+
+## Web pages and the root address
+
+Over HTTP, the server also serves two pages, rendered from the Markdown files in
+`lis_mcp/pages/`: `/privacy-policy` and `/terms-of-service`. A page that carries a
+"DRAFT for approval" banner answers `404` until the banner is removed, so deploying the
+code never publishes unapproved text.
+
+At `/`, an MCP client is served MCP, exactly as at `/mcp`, so the server's address works
+without a path. A browser opening `/` is redirected to this project on GitHub. A reverse
+proxy in front of the server should pass every path through unchanged.
 
 ## Configuration
 

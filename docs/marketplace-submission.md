@@ -156,7 +156,7 @@ These are changes to mcp.legumeinfo.org. Each needs explicit approval from whoev
   - **How long logs are kept.** 14 days, enforced by the server's daily log files (set in `compose.yaml`).
   - **[O]** No undisclosed tracking or metadata collection (G 4.3).
 - [ ] **[O] Terms of service (HTTPS URL).** Required by OpenAI for MCP review (all four listing URLs are: website, support, privacy policy, terms). Anthropic's form doesn't ask for one. `lis_mcp/pages/terms-of-service.md`, drafted 2026-12-21, approved 2026-12-22, published at `https://mcp.legumeinfo.org/terms-of-service` (live once deployed); governing law New Mexico (added 2026-12-22, following NCGR's website terms of use).
-- [ ] **[A+O] Support contact.** The OpenAI draft uses `https://github.com/legumeinfo/lis-mcp/issues`. The docs don't say whether Anthropic accepts a URL or needs an email address.
+- [ ] **[A+O] Support contact.** `supportURL` in `plugin.json` is `https://github.com/legumeinfo/lis-mcp/issues`. The docs don't say whether Anthropic accepts a URL or needs an email address.
 - [ ] **[A+O] Public documentation.** The GitHub README and `docs/tools.md` probably qualify. Neither platform says what counts.
 - [ ] **[A+O] Website:** `https://www.legumeinfo.org`, as in the OpenAI draft.
 
@@ -188,8 +188,8 @@ lis_mcp/
 - [x] **[A+O]** Keep `name`, `version` and `description` the same in both manifests. Done: `build_openai_plugin.py` refuses to build when they differ, and `tests/test_plugin_manifests.py` checks it. The plugin's version is separate from the server's.
   - **[A]** If `version` is set, Claude Code only updates users' copies when it changes. `claude plugin tag` creates matching `lis--v<version>` git tags.
 - [x] **[A] Icon too small for Anthropic.** Done 2026-12-22: `plugins/lis/assets/icon.png` is a 512 × 512 PNG of 497 KB. The patch's `assets/icon.png` was 364 × 364 px, and it is now missing altogether (see the status note above). That's fine for OpenAI (square, 48–4096 px, at most 5 MiB), but Anthropic wants a square PNG of **512–2048 px** under 2 MB. Make it at least 512 × 512 and use it for both. Anthropic uses it as the listing icon only the **first** time the plugin is saved or submitted, so get it right before then. (`~/Downloads/legumeinfo-logo-32x.png` is also too small.)
-- [ ] **[A]** Add `privacyPolicyUrl` to `.claude-plugin/plugin.json` once §5 is published. The validator warns until then.
-- [ ] **[O]** Add `privacyPolicyURL` and `termsOfServiceURL` to `interface` in `plugin.json`. The build script reports both as missing.
+- [x] **[A]** Add `privacyPolicyUrl` to `.claude-plugin/plugin.json` (2026-12-22; `claude plugin validate` passes).
+- [x] **[O]** Add `privacyPolicyURL` and `termsOfServiceURL` to `interface` in `plugin.json` (2026-12-22).
 - [ ] **[O]** Optionally add `brandColor` (`#RRGGBB`, at least 2:1 contrast against white) and `brandColorDark` (2:1 against `#212121`; derived if left out).
 - [x] **[O]** Fill in `capabilities`: up to 20 strings of up to 120 characters, required in the Codex format, optional in the Agent Plugins format we use. Done 2026-12-21: 13 in `plugin.json`, listed in `docs/listing-drafts.md`.
 - [x] **[O] Check against the docs:** `.agents/plugins/marketplace.json` sets `"authentication": "ON_INSTALL"` for a server that has no login. Checked 2026-12-21: the docs say only that `policy.authentication` decides "whether auth happens on install or first use", and show no value but `ON_INSTALL`. Whether a server needs sign-in is said in `mcp.json` instead (`auth.type: "none"`, which the build script adds), so `ON_INSTALL` stays. `policy.installation` takes values "such as `AVAILABLE`, `INSTALLED_BY_DEFAULT`, or `NOT_AVAILABLE`".

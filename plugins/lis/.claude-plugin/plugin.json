@@ -8,6 +8,7 @@
   },
   "homepage": "https://github.com/legumeinfo/lis-mcp#readme",
   "repository": "https://github.com/legumeinfo/lis-mcp",
+  "privacyPolicyUrl": "https://mcp.legumeinfo.org/privacy-policy",
   "license": "MIT",
   "keywords": [
     "legumes",
