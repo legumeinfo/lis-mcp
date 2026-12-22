@@ -147,8 +147,8 @@ RUN pip install --no-cache-dir .
 RUN groupadd --system --gid 10001 lis-mcp \
     && useradd --system --uid 10001 --gid 10001 --no-create-home \
         --home-dir /nonexistent --shell /usr/sbin/nologin lis-mcp \
-    && mkdir -p /var/cache/lis-mcp /work \
-    && chown lis-mcp:lis-mcp /var/cache/lis-mcp /work
+    && mkdir -p /var/cache/lis-mcp /var/log/lis-mcp /work \
+    && chown lis-mcp:lis-mcp /var/cache/lis-mcp /var/log/lis-mcp /work
 
 # The downloaded catalog lands here, and htslib's scratch directory (the genomics
 # workers' cwd, where remote indexes are cached) beside it. A named volume on this path

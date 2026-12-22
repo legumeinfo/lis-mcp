@@ -42,12 +42,20 @@ services:
     env_file:
       - path: .env
         required: false
+    # The one fixed setting: request and error logs go to daily files in the log volume,
+    # kept 14 days (LIS_MCP_LOG_DAYS in .env changes that), instead of to Docker's log,
+    # which rotates only by size. A literal value, so it is never passed empty.
+    environment:
+      LIS_MCP_LOG_DIR: /var/log/lis-mcp
 
     # The downloaded catalog. Persisting it means a restart while the release host is
     # unreachable still comes up serving the last good catalog instead of with the six
     # lis_* tools dark.
     volumes:
       - catalog-cache:/var/cache/lis-mcp
+      # requests.log and errors.log, one file a day. Read them with
+      # `docker compose exec lis-mcp tail -f /var/log/lis-mcp/requests.log`.
+      - logs:/var/log/lis-mcp
       # To pin a specific catalog instead of using the published one, uncomment this and
       # set LIS_MCP_CATALOG_PATH=/etc/lis-mcp/catalog.json in .env. Nothing is
       # fetched, polling is off, and the refresh webhook reports "pinned".
@@ -66,10 +74,9 @@ services:
       - /tmp:size=512m,mode=1777
       - /work:size=1g,uid=10001,gid=10001,mode=0755
 
-    # Rotate the container's log (one [req] line per request: time, client address,
-    # User-Agent, method and tool, never arguments). Docker rotates by size, not age: at
-    # most 5 files of 10 MB, the oldest deleted first. A time limit, as the privacy policy
-    # states, needs more than this (see docs/marketplace-submission.md, section 5).
+    # Docker's own log now holds only startup and status lines: the [req] lines, which
+    # carry client addresses, go to the log volume above, kept by age as the privacy
+    # policy states. Docker rotates by size: at most 5 files of 10 MB.
     logging:
       driver: json-file
       options:
@@ -102,3 +109,6 @@ volumes:
     # (`docker volume inspect lis-mcp-cache`). `docker compose down -v` still removes
     # it, which costs one re-download and nothing else.
     name: lis-mcp-cache
+  logs:
+    # The request and error logs. The server deletes files older than LIS_MCP_LOG_DAYS.
+    name: lis-mcp-logs

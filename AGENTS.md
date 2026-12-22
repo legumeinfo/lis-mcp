@@ -3,9 +3,9 @@
 # Legume Information System MCP Server — repository guide
 
 **This is the Legume Information System (LIS) MCP server, for legume genomics.** It was
-called Legumista until 2026-12; the old name survives only in the GitHub repository's
-name, the DSCensor branch `legumista-interop`, the `legumista-fingerprint` marker in
-filed issues, and the `LEGUMISTA_*` settings the package still accepts. It serves a resident snapshot (downloaded at startup) of the
+called Legumista until 2026-12; the old name survives only in the DSCensor branch
+`legumista-interop`, the `legumista-fingerprint` marker in filed issues, and the
+`LEGUMISTA_*` settings the package still accepts. It serves a resident snapshot (downloaded at startup) of the
 [LIS Data Store](https://data.legumeinfo.org) catalog, InterMine queries against the LIS
 mines, scholarly literature search and full-text read, NCBI datasets/EDirect, and a
 samtools/bcftools/tabix suite — to any MCP-speaking client. `lis-mcp` is the only
@@ -39,8 +39,14 @@ Everything is one package, `lis_mcp/`:
 - `toolsets.py` — the `public` and `full` toolsets, and the rendering of the
   instructions, descriptions and hints for the tools actually served.
 - `request_log.py` — HTTP only: the `[req]` line per request, replacing uvicorn's
-  access log. `mcp_server.http_options` installs it, with `GET /health` and the
-  session idle timeout (`LIS_MCP_SESSION_IDLE_TIMEOUT`, default 7 days).
+  access log, and with `LIS_MCP_LOG_DIR` the daily log files kept `LIS_MCP_LOG_DAYS`
+  (default 14, the privacy policy's promise). `mcp_server.http_options` installs it,
+  with `GET /health`, the pages below and the session idle timeout
+  (`LIS_MCP_SESSION_IDLE_TIMEOUT`, default 7 days).
+- `pages.py`, `pages/` — HTTP only: `/privacy-policy` and `/terms-of-service` rendered
+  from the Markdown in `pages/` (package data; a page with its DRAFT banner is not
+  served), and `RootRouter`, which serves MCP at `/` and sends browsers to the GitHub
+  repository.
 - `results.py` — result conventions every tool uses: `fail`, `count_phrase`,
   `SourceSummary`, and `_cap` (`LIS_MCP_TOOL_MAX_CHARS`).
 - `net.py` — outbound HTTP (`_get`, `_get_bytes`, `_get_doc`) through the SSRF guard

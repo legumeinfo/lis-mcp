@@ -7,8 +7,8 @@
     "name": "NCGR",
     "url": "https://www.ncgr.org"
   },
-  "homepage": "https://github.com/legumeinfo/legumista#readme",
-  "repository": "https://github.com/legumeinfo/legumista",
+  "homepage": "https://github.com/legumeinfo/lis-mcp#readme",
+  "repository": "https://github.com/legumeinfo/lis-mcp",
   "license": "MIT",
   "keywords": [
     "legumes",
@@ -45,7 +45,7 @@
           "Verify DOIs, gene IDs and accessions before citing"
         ],
         "websiteURL": "https://www.legumeinfo.org",
-        "supportURL": "https://github.com/legumeinfo/legumista/issues",
+        "supportURL": "https://github.com/legumeinfo/lis-mcp/issues",
         "logo": "./assets/icon.png",
         "composerIcon": "./assets/icon.png",
         "defaultPrompt": [

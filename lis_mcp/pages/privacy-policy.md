@@ -1,16 +1,17 @@
 # Legume Information System MCP Server privacy policy
 
-> **DRAFT for approval. Not published.** Items in [brackets] need a decision or a fact
-> from production before this goes live. Matt Wiese approves the final text.
+> **DRAFT for approval. Not published.** Matt Wiese approves the final text. The server
+> serves this page at `/privacy-policy` only once this banner is removed.
 
-Effective 2027-01-01. Operated by the National Center for Genome Resources (NCGR) for the
-Legume Information System (LIS).
+Effective 2027-01-01. Operated by the National Center for Genome Resources (NCGR), a New
+Mexico nonprofit corporation, for the Legume Information System (LIS).
 
 The Legume Information System MCP Server is a Model Context Protocol (MCP) server at
 `https://mcp.legumeinfo.org`. AI
 assistants such as Claude and ChatGPT connect to it to look up legume genomics data and
 scientific literature for their users. This policy covers that server. It does not cover
-the AI assistant you use, which has its own privacy policy, or the LIS website.
+the AI assistant you use, which has its own privacy policy, or the LIS and NCGR websites,
+which have their own.
 
 ## Summary
 
@@ -56,9 +57,8 @@ detect and stop abuse.
 
 ## How long we keep it
 
-Request logs are kept for 14 days, then deleted. [Before publishing: Docker rotates
-container logs by size, not age, so the 14 days needs the retention mechanism still to be
-chosen.]
+Request logs, and the error records described above, are kept for 14 days, then
+deleted automatically.
 
 ## Who else receives data
 
@@ -94,6 +94,11 @@ The service is meant for research and education and is not directed at children 
 We do not knowingly collect information from them, and the server collects no personal
 information beyond the request log above.
 
+## Where data is processed
+
+The server runs in New Mexico, in the United States. Requests from other countries are
+processed there, and pass through Cloudflare's global network on the way.
+
 ## Your choices
 
 You can use your AI assistant without connecting the server, or disconnect it at any time.
@@ -104,7 +109,12 @@ us below.
 
 We will post any change to this policy on this page with a new effective date.
 
+## Governing law
+
+This policy is governed by the laws of the State of New Mexico, United States of America,
+the same as the service's [terms of service](terms-of-service.md).
+
 ## Contact
 
 mwiese@ncgr.org, or open an issue at
-<https://github.com/legumeinfo/legumista/issues>.
+<https://github.com/legumeinfo/lis-mcp/issues>.

@@ -90,10 +90,10 @@ def test_the_user_agent_carries_the_package_version(monkeypatch):
     expected = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]["version"]
     assert config.version() == expected
     assert config.user_agent() == (f"lis-mcp/{expected} "
-                                   "(+https://github.com/legumeinfo/legumista)")
+                                   "(+https://github.com/legumeinfo/lis-mcp)")
     assert config.user_agent("lis-mcp-report").startswith(f"lis-mcp-report/{expected} ")
     assert config.user_agent(mailto=True).endswith(
-        "legumista; mailto:curator@example.org)")
+        "lis-mcp; mailto:curator@example.org)")
 
 
 def test_the_version_falls_back_to_package_metadata_when_installed(monkeypatch, tmp_path):

@@ -4,10 +4,10 @@
   "title": "Legume Information System MCP Server",
   "description": "The official Legume Information System (LIS) MCP server: legume genomes, genes and traits.",
   "repository": {
-    "url": "https://github.com/legumeinfo/legumista",
+    "url": "https://github.com/legumeinfo/lis-mcp",
     "source": "github"
   },
-  "websiteUrl": "https://github.com/legumeinfo/legumista",
+  "websiteUrl": "https://github.com/legumeinfo/lis-mcp",
   "version": "0.3.0",
   "remotes": [
     {

@@ -11,12 +11,13 @@
 - **Name:** Legume Information System (plugin ID `lis`)
 - **Developer:** NCGR (the National Center for Genome Resources); shown as "By NCGR"
 - **Website:** <https://www.legumeinfo.org>
-- **Documentation:** <https://github.com/legumeinfo/legumista#readme>, and
-  <https://github.com/legumeinfo/legumista/blob/main/docs/tools.md> for the tools
-- **Support:** <https://github.com/legumeinfo/legumista/issues>, and mwiese@ncgr.org where a
+- **Documentation:** <https://github.com/legumeinfo/lis-mcp#readme>, and
+  <https://github.com/legumeinfo/lis-mcp/blob/main/docs/tools.md> for the tools
+- **Support:** <https://github.com/legumeinfo/lis-mcp/issues>, and mwiese@ncgr.org where a
   form asks for an email address
-- **Privacy policy / terms:** [URLs once `privacy-policy.md` and `terms-of-service.md` are
-  approved and published]
+- **Privacy policy:** <https://mcp.legumeinfo.org/privacy-policy> (live once approved and
+  deployed; see `lis_mcp/pages/privacy-policy.md`)
+- **Terms of service:** <https://mcp.legumeinfo.org/terms-of-service> (likewise)
 - **Category:** Science / Scientific Research
 - **Example prompts** (OpenAI `defaultPrompt`, ≤128 characters each; Anthropic asks for at
   least 3 that work):

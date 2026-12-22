@@ -23,11 +23,21 @@ one session:
   normal when it closes its GET event stream) or `error` (the app raised).
 
 Requests to `HEALTH_PATH` are not logged: the container's probe calls it every 30 s.
+
+Where the lines go: stdout by default. With LIS_MCP_LOG_DIR set (compose.yaml sets it),
+they go to `requests.log` there instead, and the server's own error records to
+`errors.log`, both rotated at midnight UTC and kept LIS_MCP_LOG_DAYS days (default 14),
+which is what the privacy policy promises. Docker rotates its own logs only by size, so
+the lines that carry client addresses must not reach stdout on a public host.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import logging.handlers
+import os
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -92,6 +102,77 @@ def describe_rpc(body: bytes) -> str:
 
 def _quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+DEFAULT_LOG_DAYS = 14
+_ROLLOVER_CHECK_SECONDS = 3600
+
+
+def log_days() -> int:
+    """LIS_MCP_LOG_DAYS: how many days of log files to keep, default 14."""
+    raw = os.environ.get("LIS_MCP_LOG_DAYS", "").strip()
+    try:
+        days = int(raw) if raw else DEFAULT_LOG_DAYS
+    except ValueError:
+        raise SystemExit(f"LIS_MCP_LOG_DAYS={raw!r} is not a whole number of days") from None
+    if days < 1:
+        raise SystemExit("LIS_MCP_LOG_DAYS must be at least 1")
+    return days
+
+
+def _rotating(path: str, days: int, fmt: str) -> logging.Handler:
+    """A handler that starts a new file at midnight UTC and keeps today's plus
+    `days - 1` earlier ones, so no line is older than `days` days when it is deleted."""
+    handler = logging.handlers.TimedRotatingFileHandler(
+        path, when="midnight", utc=True, backupCount=days - 1, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(fmt))
+    return handler
+
+
+def roll_if_due(handlers) -> None:
+    """Rotate each handler whose midnight has passed, deleting files past their age."""
+    for handler in handlers:
+        handler.acquire()
+        try:
+            if handler.shouldRollover(None):
+                handler.doRollover()
+        except Exception:           # noqa: BLE001 - a failed check retries next hour
+            pass
+        finally:
+            handler.release()
+
+
+def _keep_rolling(handlers, interval=_ROLLOVER_CHECK_SECONDS) -> threading.Thread:
+    """A file handler rotates only when a line is written, so on a day with no traffic
+    the oldest file would outlive its date. Check every hour instead."""
+    def loop():
+        while True:
+            time.sleep(interval)
+            roll_if_due(handlers)
+    thread = threading.Thread(target=loop, name="lis-mcp-log-rollover", daemon=True)
+    thread.start()
+    return thread
+
+
+def file_logging(directory: str, days: int | None = None):
+    """Send request lines to `<directory>/requests.log` and the package's error records
+    to `<directory>/errors.log`, rotated daily and kept `days` days. Returns the function
+    that writes one request line."""
+    days = days or log_days()
+    os.makedirs(directory, exist_ok=True)
+    requests_handler = _rotating(os.path.join(directory, "requests.log"), days, "%(message)s")
+    errors_handler = _rotating(os.path.join(directory, "errors.log"), days,
+                               "%(asctime)s %(levelname)s %(name)s: %(message)s")
+    errors_handler.setLevel(logging.WARNING)
+    requests = logging.getLogger("lis_mcp.requests")
+    requests.setLevel(logging.INFO)
+    requests.propagate = False
+    requests.addHandler(requests_handler)
+    package = logging.getLogger("lis_mcp")
+    package.addHandler(errors_handler)
+    package.propagate = False           # an error can quote a request: keep it off stderr
+    _keep_rolling([requests_handler, errors_handler])
+    return requests.info
 
 
 class RequestLogMiddleware:

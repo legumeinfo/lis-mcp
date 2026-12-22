@@ -355,14 +355,16 @@ def session_idle_timeout() -> float | None:
 
 
 def http_options(server, log) -> dict:
-    """What an HTTP server adds for operators: `GET /health` for the container's probe,
-    one `[req]` line per request (see `request_log`) in place of uvicorn's access log,
-    and the session idle timeout. Returns the keyword arguments for `FastMCP.run`."""
+    """What an HTTP server adds: `GET /health` for the container's probe, one `[req]` line
+    per request (see `request_log`) in place of uvicorn's access log, the session idle
+    timeout, and the web pages and routing of `/` (see `pages`). Returns the keyword
+    arguments for `FastMCP.run`."""
     import fastmcp
     from starlette.middleware import Middleware
     from starlette.responses import JSONResponse
 
-    from .request_log import HEALTH_PATH, RequestLogMiddleware
+    from . import pages
+    from .request_log import HEALTH_PATH, RequestLogMiddleware, file_logging, log_days
 
     @server.custom_route(HEALTH_PATH, methods=["GET"])
     async def health(_request):                  # noqa: ANN001 - starlette Request
@@ -371,8 +373,21 @@ def http_options(server, log) -> dict:
     # `run` takes no idle timeout; `http_app` reads this setting when it is given none.
     timeout = session_idle_timeout()
     fastmcp.settings.http_session_idle_timeout = timeout
-    log(f"[*] request log: on ([req] lines); health check: GET {HEALTH_PATH}; idle "
+    log_dir = os.environ.get("LIS_MCP_LOG_DIR", "").strip()
+    if log_dir:
+        days = log_days()
+        write = file_logging(log_dir, days)
+        where = f"{log_dir}/requests.log and errors.log, rotated daily, kept {days} days"
+    else:
+        write, where = log, "[req] lines on this output"
+    log(f"[*] request log: {where}; health check: GET {HEALTH_PATH}; idle "
         f"sessions: " + ("kept until deleted" if timeout is None
                          else f"dropped after {timeout / 86400:g} days"))
-    return {"middleware": [Middleware(RequestLogMiddleware, log=log)],
+    pages.register(server)
+    mcp_path = getattr(fastmcp.settings, "streamable_http_path", None) or "/mcp"
+    log(f"[*] pages: {', '.join(pages.PAGES)}; / serves MCP ({mcp_path}), and sends "
+        f"browsers to {pages.HOME}")
+    # The request log is outermost, so it records the path the client asked for.
+    return {"middleware": [Middleware(RequestLogMiddleware, log=write),
+                           Middleware(pages.RootRouter, mcp_path=mcp_path)],
             "uvicorn_config": {"access_log": False}}

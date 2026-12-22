@@ -160,7 +160,7 @@ def test_no_string_names_a_tool_the_full_server_lacks():
             return {t.name for t in await c.list_tools()}
     served = asyncio.run(names())
     # Served only where an issue tracker is configured, or not tools at all.
-    not_tools = {"report_data_issue", "read_only", "jbrowse_instances", "gcv_sources",
+    not_tools = {"report_data_issue", "read_only", "jbrowse_instances", "gcv_sources", "lis_mcp",
                  "gcv_instances"}
     tool_shaped = re.compile(
         r"\b(?:lis|mine|ncbi|openalex|europepmc|biorxiv|web|paper|read|verify|sra|"

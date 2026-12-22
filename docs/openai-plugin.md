@@ -21,7 +21,7 @@ Check for an enabled HTTP server named `lis` at `https://mcp.legumeinfo.org`. In
 After the marketplace is on GitHub's default branch, users can install it with their normal Codex settings.
 
 ```sh
-codex plugin marketplace add legumeinfo/legumista
+codex plugin marketplace add legumeinfo/lis-mcp
 codex plugin add lis@ncgr
 ```
 

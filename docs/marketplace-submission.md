@@ -149,14 +149,14 @@ These are changes to mcp.legumeinfo.org. Each needs explicit approval from whoev
 
 ## 5. Pages to publish
 
-- [ ] **[A+O] Privacy policy (HTTPS URL).** Draft 2026-12-21: `docs/privacy-policy.md`, awaiting approval; operator NCGR, contact mwiese@ncgr.org, effective 2027-01-01, logs kept 14 days. Open: where to publish, and how the 14 days is enforced. `compose.yaml` now rotates the container log by size (5 files of 10 MB), but Docker cannot rotate by age, so with little traffic a line could outlive 14 days. It must cover what you collect, how you use it, how you store it and how long you keep it, who else receives data, and a contact. Write it from what the code actually does:
+- [ ] **[A+O] Privacy policy (HTTPS URL).** Draft 2026-12-21: `lis_mcp/pages/privacy-policy.md`, awaiting approval; operator NCGR, contact mwiese@ncgr.org, effective 2027-01-01, logs kept 14 days. Since 2026-12-22 the server publishes it at `https://mcp.legumeinfo.org/privacy-policy` once its draft banner is removed, and enforces the 14 days itself (`LIS_MCP_LOG_DIR`: daily files, deleted by age). It must cover what you collect, how you use it, how you store it and how long you keep it, who else receives data, and a contact. Write it from what the code actually does:
   - **The request log.** According to `lis_mcp/request_log.py`, it records each caller's IP address as reported by Cloudflare, the browser string, the JSON-RPC method and the tool name.
   - **Cloudflare**, which sits in front of the server.
   - **Outside services that receive users' queries:** NCBI and EDirect, OpenAlex, Crossref (including the contact email sent for the polite pool), Europe PMC, Unpaywall, and remote data hosts reached through htslib.
-  - **How long logs are kept.** Not determined: check the production setup.
+  - **How long logs are kept.** 14 days, enforced by the server's daily log files (set in `compose.yaml`).
   - **[O]** No undisclosed tracking or metadata collection (G 4.3).
-- [ ] **[O] Terms of service (HTTPS URL).** Required by OpenAI for MCP review (all four listing URLs are: website, support, privacy policy, terms). Anthropic's form doesn't ask for one. Draft 2026-12-21: `docs/terms-of-service.md`, awaiting approval; governing law left to NCGR.
-- [ ] **[A+O] Support contact.** The OpenAI draft uses `https://github.com/legumeinfo/legumista/issues`. The docs don't say whether Anthropic accepts a URL or needs an email address.
+- [ ] **[O] Terms of service (HTTPS URL).** Required by OpenAI for MCP review (all four listing URLs are: website, support, privacy policy, terms). Anthropic's form doesn't ask for one. Draft 2026-12-21: `lis_mcp/pages/terms-of-service.md`, awaiting approval, published at `https://mcp.legumeinfo.org/terms-of-service` once its banner is removed; governing law New Mexico (added 2026-12-22, following NCGR's website terms of use).
+- [ ] **[A+O] Support contact.** The OpenAI draft uses `https://github.com/legumeinfo/lis-mcp/issues`. The docs don't say whether Anthropic accepts a URL or needs an email address.
 - [ ] **[A+O] Public documentation.** The GitHub README and `docs/tools.md` probably qualify. Neither platform says what counts.
 - [ ] **[A+O] Website:** `https://www.legumeinfo.org`, as in the OpenAI draft.
 
@@ -221,7 +221,7 @@ Draft values come from the OpenAI patch. Reuse them on both platforms where the 
 
 - [ ] **[A+O]** `npx @modelcontextprotocol/inspector --cli https://mcp.legumeinfo.org --transport http --method tools/list`. Confirm the tool list, titles and all three annotations.
 - [ ] **[A]** Add the server as a custom connector on claude.ai and call **every** tool in a chat. Then tick the "Test & launch" box. No evidence upload is asked for.
-- [ ] **[A]** Install the plugin from the Claude marketplace in Claude Code: `/plugin marketplace add legumeinfo/legumista`, then `/plugin install lis@ncgr`. Check that `/mcp` shows `plugin:lis:lis` connected.
+- [ ] **[A]** Install the plugin from the Claude marketplace in Claude Code: `/plugin marketplace add legumeinfo/lis-mcp`, then `/plugin install lis@ncgr`. Check that `/mcp` shows `plugin:lis:lis` connected.
 - [ ] **[O]** Test with Codex in a temporary `CODEX_HOME`, as `docs/openai-plugin.md` describes.
 - [ ] **[O]** Write **exactly 5 positive** test cases, each with `tools_triggered` and `expected_behavior`, and **3 negative** ones, such as requests the plugin should decline or pass on. Run them against the draft in the dashboard. Drafted 2026-12-21 in `plugin.json` (`extensions.com.openai.review.test_cases`, where OpenAI imports them from; read-only in the dashboard) and `listing-drafts.md`. Still to do: run them against production after the deploy.
 - [ ] **[O]** Record a demo video that reviewers can open, and fill in `review.demo_recording_url`.

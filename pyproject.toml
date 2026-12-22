@@ -36,6 +36,7 @@ dependencies = [
     "certifi>=2023.7", # CA bundle for htslib's vendored libcurl (remote genomics I/O)
     "pyyaml>=6",       # report_data_issue re-reads datastore READMEs, which are YAML
     "pyjwt[crypto]>=2.8",  # report_data_issue signs as a GitHub App (RS256)
+    "markdown-it-py>=3",   # renders the /privacy-policy and /terms-of-service pages
 ]
 
 [project.optional-dependencies]
@@ -43,9 +44,9 @@ dependencies = [
 evals = ["anthropic>=0.40", "pyyaml>=6"]
 
 [project.urls]
-Homepage = "https://github.com/legumeinfo/legumista"
-Repository = "https://github.com/legumeinfo/legumista"
-Issues = "https://github.com/legumeinfo/legumista/issues"
+Homepage = "https://github.com/legumeinfo/lis-mcp"
+Repository = "https://github.com/legumeinfo/lis-mcp"
+Issues = "https://github.com/legumeinfo/lis-mcp/issues"
 
 [project.scripts]
 # `lis-mcp` starts the server; it has no subcommands. (Before the rename it was
@@ -59,7 +60,7 @@ lis-mcp = "lis_mcp.cli:main"
 packages = ["lis_mcp"]
 
 [tool.setuptools.package-data]
-lis_mcp = ["instructions.md"]
+lis_mcp = ["instructions.md", "pages/*.md"]
 
 [tool.pytest.ini_options]
 # CI checks DSCensor out inside the tree (_deps/microservices); without this, pytest would

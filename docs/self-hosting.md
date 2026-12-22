@@ -28,8 +28,8 @@ unchecked.
 ## Build the image
 
 ```bash
-git clone https://github.com/legumeinfo/legumista
-cd legumista
+git clone https://github.com/legumeinfo/lis-mcp
+cd lis-mcp
 docker build -t lis-mcp .
 ```
 
@@ -264,6 +264,35 @@ The line gives:
 
 `GET /health` answers `200` and is not logged. The Compose health check uses it.
 
+By default the lines go to the server's output. With `LIS_MCP_LOG_DIR` set, they go to
+`requests.log` in that directory instead, and the server's error records to
+`errors.log`. Both start a new file at midnight UTC, and files older than
+`LIS_MCP_LOG_DAYS` days (default 14) are deleted, checked hourly even when no requests
+arrive. Compose sets `LIS_MCP_LOG_DIR=/var/log/lis-mcp`, on the `lis-mcp-logs` volume:
+
+```bash
+docker compose exec lis-mcp tail -f /var/log/lis-mcp/requests.log
+```
+
+Docker rotates its own log only by size, so on a public server keep `LIS_MCP_LOG_DIR`
+set: the request lines hold client addresses.
+
+## Web pages and the root address
+
+Over HTTP, the server also serves two pages, rendered from the Markdown files in
+`lis_mcp/pages/`: `/privacy-policy` and `/terms-of-service`. A page that still
+carries its "DRAFT for approval" banner answers `404` until the banner is removed, so
+deploying the code never publishes unapproved text.
+
+At `/`, an MCP client is served MCP, exactly as at `/mcp`, so the server's address works
+without a path. A browser opening `/` is redirected to this project on GitHub. A reverse proxy in front
+of the server should pass every path through unchanged, for example with Apache:
+
+```apache
+ProxyPass        / http://127.0.0.1:8000/
+ProxyPassReverse / http://127.0.0.1:8000/
+```
+
 Clients on protocol version 2025-11-25 or earlier hold a session. The server drops a
 session after 7 days without activity, and the client then opens a new one.
 `LIS_MCP_SESSION_IDLE_TIMEOUT` sets the limit in seconds; `none` keeps sessions until
@@ -301,6 +330,8 @@ them at startup.
 | `LIS_MCP_TOOLSET` | `public` over HTTP, `full` over stdio | Which tools to serve. See [Toolsets](#toolsets). `--toolset` overrides it. |
 | `LIS_MCP_DEPLOYMENT` | `local` | `public` makes `report_data_issue` file only after the user confirms in the client's dialog. See [Write operations](#write-operations-and-file-access). |
 | `LIS_MCP_SESSION_IDLE_TIMEOUT` | `604800` (7 days) | Seconds before an idle session is dropped. `none` keeps sessions. |
+| `LIS_MCP_LOG_DIR` | unset (`/var/log/lis-mcp` with Compose) | Write request and error logs to daily files here instead of the server's output. See [Logs and sessions](#logs-and-sessions). |
+| `LIS_MCP_LOG_DAYS` | `14` | Days of log files to keep. |
 | `LIS_MCP_BIND`, `LIS_MCP_PORT` | `127.0.0.1`, `8000` | Compose only: the host address and port to publish on. |
 
 ### Outside services

@@ -1,13 +1,15 @@
 # Legume Information System MCP Server terms of service
 
-> **DRAFT for approval. Not published.** The governing-law section needs a decision. Matt
-> Wiese approves the final text; NCGR may want its counsel to review it, in particular the
-> disclaimer, liability and governing-law sections.
+> **DRAFT for approval. Not published.** Matt Wiese approves the final text; NCGR may want
+> its counsel to review it, in particular the disclaimer, liability and governing-law
+> sections. The governing-law section follows NCGR's website terms of use. The server
+> serves this page at `/terms-of-service` only once this banner is removed.
 
 Effective 2027-01-01. These terms govern your use of the Legume Information System MCP Server at
 `https://mcp.legumeinfo.org` (the "service"), operated by the National Center for Genome
-Resources (NCGR) for the Legume Information System (LIS). By connecting to the service,
-directly or through an AI assistant, you agree to them.
+Resources (NCGR), a New Mexico nonprofit corporation, for the Legume Information System
+(LIS). By connecting to the service, directly or through an AI assistant, you agree to
+them. They cover only the service: NCGR's website, ncgr.org, has its own terms of use.
 
 ## The service
 
@@ -52,13 +54,14 @@ this page with a new effective date; continuing to use the service means accepti
 ## Open source
 
 The service's code is open source under the MIT licence:
-<https://github.com/legumeinfo/legumista>. That licence covers the code; these terms cover
+<https://github.com/legumeinfo/lis-mcp>. That licence covers the code; these terms cover
 the hosted service.
 
 ## Disclaimer
 
 THE SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTIES OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING ACCURACY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+OR IMPLIED, INCLUDING ACCURACY, MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NON-INFRINGEMENT.
 
 ## Limitation of liability
 
@@ -68,9 +71,12 @@ service or reliance on its results.
 
 ## Governing law
 
-[To be decided by NCGR.]
+These terms are governed by the laws of the State of New Mexico, United States of America,
+without regard to its conflict-of-laws rules. Any dispute arising from them or from your
+use of the service is subject to the exclusive jurisdiction of the state or federal courts
+in New Mexico.
 
 ## Contact
 
 mwiese@ncgr.org, or open an issue at
-<https://github.com/legumeinfo/legumista/issues>.
+<https://github.com/legumeinfo/lis-mcp/issues>.

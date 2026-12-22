@@ -333,7 +333,7 @@ def _parse_region(region: str):
 
 # Where a write that this server refuses can run instead: the public toolset never
 # writes.
-_WRITES_ELSEWHERE = ("Legumista run locally with write access (https://github.com/legumeinfo/legumista/blob/main/docs/self-hosting.md) allows "
+_WRITES_ELSEWHERE = ("The LIS MCP server run locally with write access (https://github.com/legumeinfo/lis-mcp/blob/main/docs/self-hosting.md) allows "
                      "writes; report that this step needs it rather than retrying with "
                      "other flags.")
 

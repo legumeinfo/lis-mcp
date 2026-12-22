@@ -1,7 +1,7 @@
 # Legume Information System plugin
 
 Legume genomics tools for Claude, ChatGPT and Codex. This plugin connects to the
-public [Legume Information System MCP server](https://github.com/legumeinfo/legumista) at
+public [Legume Information System MCP server](https://github.com/legumeinfo/lis-mcp) at
 `https://mcp.legumeinfo.org`. You don't need to install, sign in to, or set up
 anything else.
 
@@ -27,14 +27,14 @@ LIS shows or to fill gaps. Every tool on the public server only reads.
 **Claude Code**
 
 ```
-/plugin marketplace add legumeinfo/legumista
+/plugin marketplace add legumeinfo/lis-mcp
 /plugin install lis@ncgr
 ```
 
 **Codex**
 
 ```
-codex plugin marketplace add legumeinfo/legumista
+codex plugin marketplace add legumeinfo/lis-mcp
 codex plugin add lis@ncgr
 ```
 

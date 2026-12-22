@@ -18,7 +18,8 @@ the bridge.
   catalog_source.py   where catalog.json comes from (pinned file, cache, download) and the
                       background poller
   webhook.py          POST /catalog/refresh, which swaps in a newly published catalog
-  request_log.py      one [req] line per HTTP request
+  request_log.py      one [req] line per HTTP request, and the daily log files
+  pages.py            /privacy-policy, /terms-of-service; MCP or a redirect at /
   pubstatus.py        a DOI's existence and retraction status (Crossref, then doi.org)
   genes.py            gene selectors: IDs, a region, a family or NCBI Gene IDs, and
                       translate_to between annotations

@@ -66,7 +66,7 @@ def user_agent(product: str = "lis-mcp", mailto: bool = False) -> str:
     """The User-Agent for an outbound request. `mailto` adds the polite-pool contact,
     which the scholarly APIs read from the User-Agent."""
     contact = f"; mailto:{contact_email()}" if mailto else ""
-    return f"{product}/{version()} (+https://github.com/legumeinfo/legumista{contact})"
+    return f"{product}/{version()} (+https://github.com/legumeinfo/lis-mcp{contact})"
 
 
 def deployment() -> str:
