@@ -1,0 +1,22 @@
+{
+  "name": "lis",
+  "version": "0.1.0",
+  "description": "Official tools from the Legume Information System (LIS): search LIS data, NCBI and research literature for evidence about legume genes, genomes and traits.",
+  "author": {
+    "name": "NCGR",
+    "url": "https://www.ncgr.org"
+  },
+  "homepage": "https://github.com/legumeinfo/legumista#readme",
+  "repository": "https://github.com/legumeinfo/legumista",
+  "license": "MIT",
+  "keywords": [
+    "legumes",
+    "genomics",
+    "genetics",
+    "LIS",
+    "InterMine",
+    "synteny",
+    "QTL",
+    "GWAS"
+  ]
+}

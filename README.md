@@ -1,10 +1,6 @@
-<!-- mcp-name: io.github.legumeinfo/legumista -->
+# Legume Information System MCP Server
 
-![Legumista bean mascot](./docs/legumista.png)
-
-# Legumista
-
-Legumista is an [MCP](https://modelcontextprotocol.io) server for legume genetics and genomics. It lets any AI agents, such as Claude and ChatGPT, look things up in:
+This is the official [MCP](https://modelcontextprotocol.io) server of the [Legume Information System (LIS)](https://www.legumeinfo.org), for legume genetics and genomics. It lets AI agents such as Claude and ChatGPT look things up in:
 
 - the [Legume Information System (LIS) Datastore](https://data.legumeinfo.org):
   genomes, annotations, gene families, synteny, diversity and GWAS data;
@@ -15,12 +11,12 @@ Legumista is an [MCP](https://modelcontextprotocol.io) server for legume genetic
 It can also read part of an indexed genomics file, such as one region of a VCF, without
 downloading the whole file.
 
-With Legumista, you can now ask AI a question like: *"Does chickpea have a region orthologous to soybean's Rhg1 locus and what is the evidence?"*
+With the MCP server, you can ask AI a question like: *"Does chickpea have a region orthologous to soybean's Rhg1 locus and what is the evidence?"*
 
 ## Connect to the hosted server
 
-LIS runs a public Legumista server. There is nothing to
-install and it needs no account or key:
+LIS hosts the MCP server publicly. There is nothing to install and it needs no account
+or key:
 
 ```
 https://mcp.legumeinfo.org
@@ -34,9 +30,9 @@ https://mcp.legumeinfo.org
 4. Under **Sign-in method**, choose **No sign-in**, then click **Add**.
 
 To use it, click **+** at the lower left of a chat, open **Connectors**, and switch
-Legumista on.
+**Legume Information System** on.
 
-Connectors belong to your Claude account, so Legumista also appears in Claude Desktop.
+Connectors belong to your Claude account, so the MCP server also appears in Claude Desktop.
 The Free plan allows one custom connector. On Team and Enterprise plans, an owner must
 first add it under **Organization settings → Connectors**. Each member then finds it
 under **Customize → Connectors** and clicks **Connect**. See Anthropic's
@@ -45,10 +41,10 @@ under **Customize → Connectors** and clicks **Connect**. See Anthropic's
 ### Claude Code
 
 ```bash
-claude mcp add --transport http --scope user legumista https://mcp.legumeinfo.org
+claude mcp add --transport http --scope user lis https://mcp.legumeinfo.org
 ```
 
-`--scope user` makes Legumista available in all your projects. Without it, Legumista is
+`--scope user` makes the MCP server available in all your projects. Without it, it is
 added to the current project only. Run `/mcp` inside Claude Code to check the
 connection. See the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
 
@@ -59,26 +55,26 @@ From OpenAI's
 
 1. Go to **Plugins** ([chatgpt.com/plugins](https://chatgpt.com/plugins)), click **+**,
    and choose **Add custom MCP server**.
-2. Name it Legumista, and enter `https://mcp.legumeinfo.org` as its URL.
+2. Name it Legume Information System, and enter `https://mcp.legumeinfo.org` as its URL.
 3. For authentication, choose **No authentication**.
 4. Tick **I understand and want to continue**, then click **Create as a plugin**.
 
 Once the
 plugin is installed, start a new conversation, type `@` in the prompt box and choose
-Legumista. 
+Legume Information System.
 
 ### Codex
 
 Run:
 
 ```bash
-codex mcp add legumista --url https://mcp.legumeinfo.org
+codex mcp add lis --url https://mcp.legumeinfo.org
 ```
 
 Or add these lines to `~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.legumista]
+[mcp_servers.lis]
 url = "https://mcp.legumeinfo.org"
 ```
 
@@ -95,7 +91,7 @@ Many clients have a config file but field names vary between them, so check its 
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "legumista": {
+    "lis": {
       "type": "remote",
       "url": "https://mcp.legumeinfo.org"
     }
@@ -106,7 +102,7 @@ Many clients have a config file but field names vary between them, so check its 
 Some also have a dedicated command:
 
 ```bash
-opencode mcp add legumista --url https://mcp.legumeinfo.org
+opencode mcp add lis --url https://mcp.legumeinfo.org
 ```
 
 ## What it can do
@@ -131,7 +127,8 @@ Please see [docs/tools.md](docs/tools.md) for more detail.
 
 ## Run your own server
 
-You can run Legumista on your own computer or server. See [docs/self-hosting.md](docs/self-hosting.md).
+You can run the MCP server on your own computer or server with Docker, for example to
+read genomics files on your own disk. See [docs/self-hosting.md](docs/self-hosting.md).
 
 ## License
 

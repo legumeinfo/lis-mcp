@@ -1,1 +1,1 @@
-"""Evaluation harness for legumista's answers (see evals/README.md). Not packaged."""
+"""Evaluation harness for the MCP server's answers (see evals/README.md). Not packaged."""

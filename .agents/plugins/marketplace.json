@@ -1,14 +1,14 @@
 {
-  "name": "legumeinfo",
+  "name": "ncgr",
   "interface": {
-    "displayName": "Legume Information System"
+    "displayName": "NCGR"
   },
   "plugins": [
     {
-      "name": "legumista",
+      "name": "lis",
       "source": {
         "source": "local",
-        "path": "./plugins/legumista"
+        "path": "./plugins/lis"
       },
       "policy": {
         "installation": "AVAILABLE",

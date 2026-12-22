@@ -1,6 +1,6 @@
 # Evaluations
 
-Measures what the hardening work is for: how often a model using legumista states
+Measures what the hardening work is for: how often a model using the MCP server's tools states
 something false. Every answer is scored +1 (correct), 0 (declined) or −1 (wrong), so a
 model that guesses cannot outscore one that says "I could not verify this".
 
@@ -22,7 +22,7 @@ python -m evals.score --run runs/<date>.jsonl --baseline runs/<previous>.jsonl
 - `--client claude-code` presents the server as Claude Code does: instructions cut at
   4,096 characters and every tool behind the API's tool search, so a run shows whether
   the guidance that matters arrives before the cut and whether the model finds the right
-  tools. `--legumista-path` (with `--server-kwargs`) runs the same harness against another
+  tools. `--lis-mcp-path` (with `--server-kwargs`) runs the same harness against another
   checkout, such as a worktree of `main`, for a baseline.
 - `score.py` — grades a run and prints score, accuracy, precision, wrong rate, trap and
   outage handling, identifiers no tool returned, tool errors, and cost.

@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from legumista import tools_catalog as C
-from legumista import tools_lis as L
+from lis_mcp import tools_catalog as C
+from lis_mcp import tools_lis as L
 
 # Honour the same source-checkout override the module uses at runtime.
 if C.DSCENSOR_PATH and C.DSCENSOR_PATH not in sys.path:
@@ -21,7 +21,7 @@ pytest.importorskip(
     "dscensor.catalog",
     reason=(
         "dscensor is an optional dependency: install it, or set "
-        "LEGUMISTA_DSCENSOR_PATH to a source checkout"
+        "LIS_MCP_DSCENSOR_PATH to a source checkout"
     ),
 )
 
@@ -608,7 +608,7 @@ def test_lis_tools_are_read_only_and_well_formed():
 
 
 def test_lis_tools_are_registered_on_the_mcp_server():
-    from legumista.mcp_server import _HANDLERS, build_server
+    from lis_mcp.mcp_server import _HANDLERS, build_server
     build_server()
     assert {"lis_find", "lis_files", "lis_gene", "lis_synteny"} <= set(_HANDLERS)
 
@@ -617,7 +617,7 @@ def test_tools_report_clearly_when_no_catalog_is_configured(monkeypatch):
     monkeypatch.setattr(C, "CATALOG_PATH", "")
     C.reset()
     try:
-        from legumista import catalog_source as S
+        from lis_mcp import catalog_source as S
         for out in (L._find({}), L._files({"collection": ANN}),
                     L._gene({"gene": "Glyma.12G040000", "collection": ANN})):
             assert "no LIS catalog is loaded" in out
@@ -1002,7 +1002,7 @@ def test_one_gene_reply_lists_its_neighbours(catalog):
 
 # --- lis_find: one discovery tool, drilled into by its arguments ----------------------
 def test_find_without_arguments_is_the_full_catalog_map(catalog):
-    from legumista.tools_catalog import catalog_map
+    from lis_mcp.tools_catalog import catalog_map
     out = _find()
     assert out.startswith(catalog_map().splitlines()[0])
     assert "Pass 'taxon' for one species or genus" in out and "'type'" in out

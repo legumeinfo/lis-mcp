@@ -13,7 +13,7 @@ import urllib.error
 
 import pytest
 
-from legumista import catalog_source as S
+from lis_mcp import catalog_source as S
 
 GOOD = {
     "schema": 1,
@@ -115,7 +115,7 @@ def test_validators_are_dropped_when_the_url_changes(monkeypatch, tmp_path):
     send the old host's validator and risk a bogus 304."""
     _stub(monkeypatch, headers={"ETag": '"v1"'})
     S.fetch()
-    monkeypatch.setenv("LEGUMISTA_CATALOG_URL", "https://example.org/other.json")
+    monkeypatch.setenv("LIS_MCP_CATALOG_URL", "https://example.org/other.json")
     seen = _stub(monkeypatch)
     S.fetch()
     sent = {k.lower() for k, _ in seen[0].header_items()}
@@ -178,7 +178,7 @@ def test_corrupt_meta_is_survivable(monkeypatch):
 
 # --- poller ---------------------------------------------------------------------------
 def test_poller_is_disabled_by_a_zero_interval(monkeypatch):
-    monkeypatch.setenv("LEGUMISTA_CATALOG_POLL", "0")
+    monkeypatch.setenv("LIS_MCP_CATALOG_POLL", "0")
     S.reset_poller()
     assert S.start_poller(lambda **_: {}) is False
 
@@ -203,9 +203,9 @@ def test_poller_runs_the_refresh_and_survives_its_exceptions(monkeypatch):
 
 
 def test_poll_interval_defaults_to_a_day_and_tolerates_garbage(monkeypatch):
-    monkeypatch.delenv("LEGUMISTA_CATALOG_POLL", raising=False)
+    monkeypatch.delenv("LIS_MCP_CATALOG_POLL", raising=False)
     assert S.poll_interval() == 86400
-    monkeypatch.setenv("LEGUMISTA_CATALOG_POLL", "not-a-number")
+    monkeypatch.setenv("LIS_MCP_CATALOG_POLL", "not-a-number")
     assert S.poll_interval() == 86400
 
 
@@ -214,7 +214,7 @@ def test_non_http_schemes_are_refused(monkeypatch):
     allowed (an internal mirror is legitimate). The scheme is not: a file:// or ftp://
     URL must never be read as a catalog."""
     for url in ("file:///etc/passwd", "ftp://example.org/catalog.json", "notaurl"):
-        monkeypatch.setenv("LEGUMISTA_CATALOG_URL", url)
+        monkeypatch.setenv("LIS_MCP_CATALOG_URL", url)
         report = S.fetch()
         assert report["status"] == "error"
         assert "scheme" in report["detail"] or "unusable" in report["detail"], report

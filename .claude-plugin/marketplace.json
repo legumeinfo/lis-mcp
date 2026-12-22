@@ -1,17 +1,17 @@
 {
-  "name": "legumeinfo",
+  "name": "ncgr",
   "owner": {
-    "name": "Legume Information System",
-    "url": "https://www.legumeinfo.org"
+    "name": "NCGR",
+    "url": "https://www.ncgr.org"
   },
   "metadata": {
-    "description": "Claude plugins from the Legume Information System"
+    "description": "Claude plugins from the National Center for Genome Resources (NCGR)"
   },
   "plugins": [
     {
-      "name": "legumista",
-      "source": "./plugins/legumista",
-      "description": "Search the Legume Information System, NCBI and research literature for evidence about legume genes, genomes and traits.",
+      "name": "lis",
+      "source": "./plugins/lis",
+      "description": "Official tools from the Legume Information System (LIS): search LIS data, NCBI and research literature for evidence about legume genes, genomes and traits.",
       "category": "science"
     }
   ]

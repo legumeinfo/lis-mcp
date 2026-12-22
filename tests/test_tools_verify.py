@@ -1,8 +1,8 @@
 """verify_ids — extraction and per-kind verdicts, fully offline (every lookup stubbed)."""
 from types import SimpleNamespace
 
-from legumista import pubstatus, tools_catalog, tools_mine
-from legumista import tools_verify as V
+from lis_mcp import pubstatus, tools_catalog, tools_mine
+from lis_mcp import tools_verify as V
 
 DRAFT = """Soybean NARK (glyma.Wm82.gnm4.ann1.Glyma.12G040000) was described by
 Searle et al. (doi:10.1126/science.1077937). See Wm82.gnm4.ann1.T8TQ and GCF_000004515.6.

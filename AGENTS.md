@@ -1,11 +1,14 @@
 <!-- Repository guide for AI coding assistants and contributors. -->
 
-# Legumista — repository guide
+# Legume Information System MCP Server — repository guide
 
-**Legumista is an MCP server for legume genomics.** It serves a resident snapshot (downloaded at startup) of the
+**This is the Legume Information System (LIS) MCP server, for legume genomics.** It was
+called Legumista until 2026-12; the old name survives only in the GitHub repository's
+name, the DSCensor branch `legumista-interop`, the `legumista-fingerprint` marker in
+filed issues, and the `LEGUMISTA_*` settings the package still accepts. It serves a resident snapshot (downloaded at startup) of the
 [LIS Data Store](https://data.legumeinfo.org) catalog, InterMine queries against the LIS
 mines, scholarly literature search and full-text read, NCBI datasets/EDirect, and a
-samtools/bcftools/tabix suite — to any MCP-speaking client. `legumista mcp` is the only
+samtools/bcftools/tabix suite — to any MCP-speaking client. `lis-mcp` is the only
 command. [`README.md`](README.md) covers connecting a client, [`docs/tools.md`](docs/tools.md)
 the tools, and [`docs/self-hosting.md`](docs/self-hosting.md) running and configuring a server.
 
@@ -18,9 +21,9 @@ stale — delete or update it.
 
 ## Layout
 
-Everything is one package, `legumista/`:
+Everything is one package, `lis_mcp/`:
 
-- `cli.py` — the `legumista` entry point. One command, `mcp`.
+- `cli.py` — the `lis-mcp` entry point. One command, no subcommands.
 - `config.py` — what the server needs: `WORKSPACE` (the sandbox root for local file
   arguments), `contact_email()` (the scholarly-API polite-pool mailto), `user_agent()`
   (every outbound request's User-Agent, carrying the version `pyproject.toml` sets),
@@ -37,9 +40,9 @@ Everything is one package, `legumista/`:
   instructions, descriptions and hints for the tools actually served.
 - `request_log.py` — HTTP only: the `[req]` line per request, replacing uvicorn's
   access log. `mcp_server.http_options` installs it, with `GET /health` and the
-  session idle timeout (`LEGUMISTA_SESSION_IDLE_TIMEOUT`, default 7 days).
+  session idle timeout (`LIS_MCP_SESSION_IDLE_TIMEOUT`, default 7 days).
 - `results.py` — result conventions every tool uses: `fail`, `count_phrase`,
-  `SourceSummary`, and `_cap` (`LEGUMISTA_TOOL_MAX_CHARS`).
+  `SourceSummary`, and `_cap` (`LIS_MCP_TOOL_MAX_CHARS`).
 - `net.py` — outbound HTTP (`_get`, `_get_bytes`, `_get_doc`) through the SSRF guard
   (`_validate_url`).
 - `workspace.py` — `_sandbox_path`, the guard on local file arguments.
@@ -79,8 +82,8 @@ Beside it:
   secret); the compose file is meant to be used unedited.
 - **The catalog is not in this repository.** It is a build artifact of
   [LIS-autocontent](https://github.com/legumeinfo/LIS-autocontent)'s `populate-catalog`,
-  published as a release asset and downloaded at startup (`LEGUMISTA_CATALOG_URL`), then
-  cached. `LEGUMISTA_CATALOG_PATH` pins the server to a local file — useful offline. The
+  published as a release asset and downloaded at startup (`LIS_MCP_CATALOG_URL`), then
+  cached. `LIS_MCP_CATALOG_PATH` pins the server to a local file — useful offline. The
   pin is never discovered from the cwd or checkout root: by default those are the
   workspace the write tools can write into.
 
@@ -98,7 +101,7 @@ Beside it:
   change, made in review with `docs/marketplace-submission.md`, because it changes what
   the listings describe; nothing that writes files or files issues goes there
   (`tabix_index` and `report_data_issue` are full-only). The toolset defaults to
-  `public` over HTTP and `full` over stdio (`LEGUMISTA_TOOLSET`, `--toolset`).
+  `public` over HTTP and `full` over stdio (`LIS_MCP_TOOLSET`, `--toolset`).
 - **Read vs write.** Read-only is the default everywhere. Write-capable tools declare a
   per-call `writes(args)` classifier, because a dispatcher like `samtools` reads on `view`
   and writes on `sort`. The MCP server has no permission gate, so the toolset is the
@@ -107,7 +110,7 @@ Beside it:
   as read-only, because they cannot write (`bio_tools` sets `read_only` from
   `toolsets.writes`). A tool that only writes, like `tabix_index`, is not served at all
   in `public`, and its handler refuses too. Hints are honest on every deployment: there is
-  no override. `LEGUMISTA_DEPLOYMENT=public` only makes `report_data_issue` file after the
+  no override. `LIS_MCP_DEPLOYMENT=public` only makes `report_data_issue` file after the
   user confirms in the client's dialog. There is no general web search or URL fetch:
   `web_search` (it scraped search engines through `ddgs`) and `web_fetch` (any URL) were
   removed, because the Anthropic and OpenAI directories do not accept them; clients bring
@@ -143,7 +146,7 @@ Beside it:
   fixed in LIS-autocontent.
 - **A failure is not a finding.** Return `results.fail(...)` when a tool could not
   answer. Never catch an exception and fall through to an empty or "none found" answer.
-  `grep -rn -A1 --include='*.py' -E '^\s*except\b.*:' legumista/ | grep -E
+  `grep -rn -A1 --include='*.py' -E '^\s*except\b.*:' lis_mcp/ | grep -E
   '^[^:]+-[0-9]+-\s*pass\s*$'` lists every swallowed exception. None of the four left
   stands in for an answer: the CA-bundle fallback in `tools_pysam.py` (a configuration
   default), the request log's (logging must never break a request), argument coercion in
@@ -161,15 +164,16 @@ Beside it:
   failure path leaves the previous catalog serving. If you touch that ordering, the tests
   that guard it are `test_a_bad_publish_does_not_clobber_a_good_cache` and
   `test_a_failed_refresh_keeps_serving_the_previous_catalog`.
-- **The refresh webhook fails closed.** No `LEGUMISTA_WEBHOOK_SECRET`, no route. Keep it
+- **The refresh webhook fails closed.** No `LIS_MCP_WEBHOOK_SECRET`, no route. Keep it
   that way: it is the only endpoint that acts on an unauthenticated request's say-so, and
   the signature check must stay constant-time.
-- **One command, one package.** Everything is a subcommand of `legumista` (the only
-  `[project.scripts]` entry) — there is deliberately no separate server binary. A client
-  launches it via `uvx legumista mcp`, described in [`server.json`](server.json) for the
-  official MCP Registry (name `io.github.legumeinfo/legumista`, verified by the
-  `mcp-name:` marker in the README); the `Dockerfile` covers the container channel and
-  additionally bakes in the NCBI CLIs and DSCensor, and `compose.yaml` runs it.
+- **One command, one package.** `lis-mcp` (the only `[project.scripts]` entry, with no
+  subcommands) starts the server — there is deliberately no separate server binary. The
+  package is not on PyPI: local users run the image the `Dockerfile` builds, which also
+  bakes in the NCBI CLIs and DSCensor, and `compose.yaml` runs it as a service (see
+  `docs/self-hosting.md`). [`server.json`](server.json) lists the hosted server
+  (`https://mcp.legumeinfo.org`) in the official MCP Registry as
+  `org.legumeinfo/mcp`, a name proved by a DNS TXT record on `legumeinfo.org`.
   `tests/test_distribution.py` keeps these in sync — notably `server.json`'s version must track `pyproject.toml`, so bump
   both on a release.
 
@@ -178,7 +182,7 @@ Beside it:
 A design decision, applying to everything a model reads: the served instructions, tool and
 parameter descriptions, and tool output.
 
-- **Purpose.** Legumista is an efficient means for AI models to help themselves, not a
+- **Purpose.** The server is an efficient means for AI models to help themselves, not a
   tutor. Assume a capable consumer that makes its own decisions. Supply what it cannot
   know (LIS's data, conventions and traps) and leave the reasoning to it.
 - **Style.** Clear and terse. No explanations of general biology or bioinformatics, which
@@ -242,10 +246,10 @@ parameter descriptions, and tool output.
 - **Dev install:** `pip install -e . pytest` (Python ≥3.11).
 - **DSCensor** is not on PyPI yet. `scripts/fetch-dscensor.sh` clones the
   `legumista-interop` branch of `legumeinfo/microservices` into `_deps/` (gitignored),
-  where `tests/conftest.py` and CI look; or point `LEGUMISTA_DSCENSOR_PATH` at a
+  where `tests/conftest.py` and CI look; or point `LIS_MCP_DSCENSOR_PATH` at a
   checkout's `dscensor/` subdirectory. Without it the `lis_*` tools report the catalog as
   unavailable rather than failing, and the test suite stops rather than skip about 290
-  catalog-backed tests (`LEGUMISTA_TEST_WITHOUT_DSCENSOR=1` runs without them).
+  catalog-backed tests (`LIS_MCP_TEST_WITHOUT_DSCENSOR=1` runs without them).
 - **Tests:** `python -m pytest -q` (suite in `tests/`). Every test is offline, and
   `tests/conftest.py` enforces it: a test that opens a TCP connection or resolves a
   hostname fails.

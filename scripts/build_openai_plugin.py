@@ -1,4 +1,4 @@
-"""Package the tracked Legumista plugin at HEAD for the OpenAI developer portal."""
+"""Package the tracked LIS plugin at HEAD for the OpenAI developer portal."""
 
 import io
 import json
@@ -22,7 +22,7 @@ def check_manifests_agree(plugin_dir: Path) -> list:
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    plugin = "plugins/legumista"
+    plugin = "plugins/lis"
     if subprocess.check_output(["git", "status", "--porcelain", "--", plugin], cwd=root):
         raise SystemExit("Commit your plugin changes before packaging HEAD.")
     mismatches = check_manifests_agree(root / plugin)
@@ -32,7 +32,7 @@ def main():
     archive = subprocess.check_output(
         ["git", "archive", "--format=zip", f"HEAD:{plugin}"], cwd=root
     )
-    target = root / "dist" / "legumista.zip"
+    target = root / "dist" / "lis.zip"
     target.parent.mkdir(exist_ok=True)
     result = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(archive)) as src, zipfile.ZipFile(result, "w") as dst:
@@ -41,7 +41,7 @@ def main():
         if ".app.json" in src.namelist() or settings.get("apps") is not None:
             raise SystemExit("Public plugins cannot reference a private app.")
         config = json.loads(src.read("mcp.json"))
-        server = config["mcpServers"]["legumista"]
+        server = config["mcpServers"]["lis"]
         if server != {"type": "streamable-http", "url": "https://mcp.legumeinfo.org"}:
             raise SystemExit("Server configuration changed. Review authentication before packaging.")
         # The portal requires explicit auth. Codex 0.175.0 skips servers with this extension.

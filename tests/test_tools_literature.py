@@ -2,7 +2,7 @@
 text and pattern reads. No network: every HTTP/PDF entry point is stubbed."""
 import pytest
 
-from legumista import tools_literature as N
+from lis_mcp import tools_literature as N
 
 
 # --- paper_search: the fan-out that makes the per-source tools unnecessary ------------
@@ -349,7 +349,7 @@ def test_read_paper_hard_cuts_a_single_oversized_page_and_points_on(monkeypatch)
 def test_read_paper_record_returns_the_whole_abstract_and_retraction_status(monkeypatch):
     """The verification path must not truncate: an abstract cut at 400 characters invites
     the model to complete it. Status is merged from OpenAlex and Crossref."""
-    from legumista import pubstatus
+    from lis_mcp import pubstatus
     words = [f"w{i}" for i in range(300)]
     work = {"title": "A retracted legume paper", "doi": "https://doi.org/10.1/r",
             "publication_year": 2019, "is_retracted": True, "type": "article",
@@ -368,8 +368,8 @@ def test_read_paper_record_returns_the_whole_abstract_and_retraction_status(monk
 
 def test_read_paper_record_separates_an_unknown_doi_from_an_outage(monkeypatch):
     import urllib.error
-    from legumista import pubstatus
-    from legumista.results import coerce
+    from lis_mcp import pubstatus
+    from lis_mcp.results import coerce
 
     def missing(url, accept="application/json"):
         raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
@@ -394,7 +394,7 @@ def test_read_paper_record_separates_an_unknown_doi_from_an_outage(monkeypatch):
 def test_read_paper_record_says_when_crossref_could_not_check(monkeypatch):
     """A failed Crossref check must not disappear into the merge: 'retraction check:
     openalex' alone would read as a full check."""
-    from legumista import pubstatus
+    from lis_mcp import pubstatus
     work = {"title": "T", "doi": "https://doi.org/10.1/t", "publication_year": 2020}
     monkeypatch.setattr(N, "_get", lambda url, accept="application/json": work)
     monkeypatch.setattr(pubstatus, "check_doi", lambda doi: {
@@ -420,7 +420,7 @@ _RETRACTED = {"title": "A retracted legume paper", "doi": "https://doi.org/10.1/
 
 
 def _stub_record(monkeypatch, work):
-    from legumista import pubstatus
+    from lis_mcp import pubstatus
     urls = []
 
     def fake_get(url, accept="application/json"):
@@ -467,7 +467,7 @@ def test_a_full_text_read_names_a_retraction_and_reuses_the_record(monkeypatch):
 def test_a_full_text_read_survives_an_openalex_outage(monkeypatch):
     """The record failing must not stop a read by URL, and must say the retraction
     status went unchecked rather than crash or say nothing."""
-    from legumista.results import fail
+    from lis_mcp.results import fail
     _stub_pdf(monkeypatch, _PAPER)
     monkeypatch.setattr(N, "_paper_record", lambda doi: (
         fail("OpenAlex lookup failed: TimeoutError: timed out"), None, None))

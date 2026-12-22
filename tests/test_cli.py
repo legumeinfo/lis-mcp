@@ -1,21 +1,21 @@
-"""`legumista mcp`: which toolset and write setting each invocation serves."""
+"""`lis-mcp`: which toolset and write setting each invocation serves."""
 import pytest
 from typer.testing import CliRunner
 
-import legumista.cli
+import lis_mcp.cli
 
 
 @pytest.fixture
 def served(monkeypatch):
     """Capture what `serve` would be started with instead of starting it."""
     calls = []
-    from legumista import mcp_server
+    from lis_mcp import mcp_server
     monkeypatch.setattr(mcp_server, "serve", lambda **kw: calls.append(kw))
     return calls
 
 
 def _run(*args):
-    return CliRunner().invoke(legumista.cli.app, ["mcp", *args])
+    return CliRunner().invoke(lis_mcp.cli.app, list(args))
 
 
 @pytest.mark.parametrize("args, toolset", [
@@ -50,6 +50,6 @@ def test_an_unknown_toolset_is_refused(served):
 
 
 def test_the_environment_sets_the_toolset(served, monkeypatch):
-    monkeypatch.setenv("LEGUMISTA_TOOLSET", "full")
+    monkeypatch.setenv("LIS_MCP_TOOLSET", "full")
     assert _run("-t", "http").exit_code == 0
     assert served[-1]["toolset"] == "full"

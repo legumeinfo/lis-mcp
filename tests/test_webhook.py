@@ -1,6 +1,6 @@
 """Refresh-webhook tests — authentication first, plumbing second.
 
-This endpoint is the one part of legumista that does something on an unauthenticated
+This endpoint is the one part of the server that does something on an unauthenticated
 stranger's say-so, so the tests that matter are the ones that prove it does not: no secret
 means no route at all, and a wrong signature means no fetch, not merely no swap.
 
@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from legumista import webhook as W
+from lis_mcp import webhook as W
 
 SECRET = "s3cret-shared-with-github"
 
@@ -62,7 +62,7 @@ def _server(monkeypatch, refresh_fn):
 
 def test_route_is_not_registered_without_a_secret(monkeypatch):
     """Fail closed. A default deployment must expose no way to make the server fetch."""
-    monkeypatch.delenv("LEGUMISTA_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("LIS_MCP_WEBHOOK_SECRET", raising=False)
     calls = []
     server, registered = _server(monkeypatch, lambda **k: calls.append(k) or {})
     assert registered is False
@@ -76,7 +76,7 @@ def test_route_is_not_registered_without_a_secret(monkeypatch):
 @pytest.fixture
 def client(monkeypatch):
     """A mounted webhook plus the refresh calls it made."""
-    monkeypatch.setenv("LEGUMISTA_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setenv("LIS_MCP_WEBHOOK_SECRET", SECRET)
     calls = []
 
     def refresh(*, force=False):
@@ -134,7 +134,7 @@ def test_github_ping_is_answered_without_fetching(client):
 def test_a_failed_refresh_answers_502(monkeypatch):
     """A failed delivery should look failed in the sender's log, not be swallowed by a
     200 that nobody reads."""
-    monkeypatch.setenv("LEGUMISTA_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setenv("LIS_MCP_WEBHOOK_SECRET", SECRET)
 
     def refresh(*, force=False):
         return {"status": "error", "detail": "HTTP 404 Not Found", "reloaded": False}
@@ -151,7 +151,7 @@ def test_a_failed_refresh_answers_502(monkeypatch):
 def test_a_pinned_catalog_answers_200_and_says_so(monkeypatch):
     """Pinning is a deliberate operator choice, not a fault: the hook should report it
     rather than fail, so a shared publisher hitting many servers sees the difference."""
-    monkeypatch.setenv("LEGUMISTA_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setenv("LIS_MCP_WEBHOOK_SECRET", SECRET)
     server, _ = _server(monkeypatch, lambda **k: {
         "status": "pinned", "reloaded": False,
         "detail": "a local catalog.json is in force"})

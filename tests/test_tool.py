@@ -1,6 +1,6 @@
 """Tool.to_openai() tests — the schema-normalization logic (edge cases the real toolset
 doesn't exercise; test_tool_conformance covers to_openai() across the real tools)."""
-from legumista.tool import Tool
+from lis_mcp.tool import Tool
 
 
 def _tool(parameters):
@@ -26,5 +26,5 @@ def test_normalizes_empty_envelope():
 
 def test_no_strict_key_emitted():
     """`strict` is deliberately omitted — it's not uniformly supported across the
-    OpenAI-compatible endpoints legumista targets (local ollama, small models)."""
+    OpenAI-compatible endpoints the server targets (local ollama, small models)."""
     assert "strict" not in _tool({"type": "object", "properties": {}}).to_openai()["function"]

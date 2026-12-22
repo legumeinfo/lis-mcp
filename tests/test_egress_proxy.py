@@ -10,8 +10,8 @@ import threading
 
 import pytest
 
-from legumista import egress_proxy as E
-from legumista import net as N
+from lis_mcp import egress_proxy as E
+from lis_mcp import net as N
 
 PUBLIC, PRIVATE = "93.184.216.34", "169.254.169.254"
 

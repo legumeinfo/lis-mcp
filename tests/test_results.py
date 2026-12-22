@@ -1,7 +1,7 @@
 """The shared result conventions: failure classification, count phrasing, source reports."""
 import pytest
 
-from legumista.results import (SourceReport, SourceSummary, ToolOutput, coerce,
+from lis_mcp.results import (SourceReport, SourceSummary, ToolOutput, coerce,
                                      count_phrase, fail)
 
 

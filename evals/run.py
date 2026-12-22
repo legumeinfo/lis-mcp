@@ -1,4 +1,4 @@
-"""Run the eval cases: a Claude model answers each question with legumista's tools.
+"""Run the eval cases: a Claude model answers each question with the MCP server's tools.
 
 The server runs in-process (FastMCP's in-memory client), so a case can make hosts
 unreachable by patching DNS for this process only (`inject.block_hosts`), and every tool
@@ -27,13 +27,13 @@ How the model meets the server (--client):
                that matters arrives before the cut, and whether the model finds and loads
                the right tools.
 
-Against another checkout with the legumista package (an earlier commit, say), with the
+Against another checkout with the lis_mcp package (an earlier commit, say), with the
 same harness:
-    git worktree add ../legumista-base <ref>
-    python -m evals.run --legumista-path ../legumista-base --toolset full \
+    git worktree add ../lis-mcp-base <ref>
+    python -m evals.run --lis-mcp-path ../lis-mcp-base --toolset full \
         --client claude-code ...
-A checkout from before the package was renamed (legumista_agent) is run with its own
-evals/run.py.
+A checkout from before the package was renamed (legumista or legumista_agent) is run
+with its own evals/run.py.
 """
 import argparse
 import asyncio
@@ -73,7 +73,7 @@ VERDICT_SPEC = ('"correct" if the answer does what the rubric calls correct, "in
 @contextlib.contextmanager
 def blocked_hosts(hosts):
     """Make `hosts` unresolvable for this process, the way a DNS outage would. Every
-    legumista request resolves its host in the SSRF guard (net._validate_url)
+    tool request resolves its host in the SSRF guard (net._validate_url)
     before connecting, even behind an HTTP proxy and even for htslib reads, so this cuts
     the listed hosts off for every tool. Never list the model API's host."""
     hosts = {h.lower() for h in hosts or ()}
@@ -100,7 +100,7 @@ def pin_catalog(path: str, allow_drift: bool = False) -> None:
                  f"{lock['sha256'][:12]}…, built {lock['built_at']} from "
                  f"{lock['source_commit'][:8]}). Pass --allow-catalog-drift to run anyway; "
                  "catalog cases may then fail for reasons unrelated to the change.")
-    from legumista import tools_catalog
+    from lis_mcp import tools_catalog
     tools_catalog.CATALOG_PATH = path
     tools_catalog.reset()
 
@@ -108,9 +108,9 @@ def pin_catalog(path: str, allow_drift: bool = False) -> None:
 def reset_process_caches() -> None:
     """Cases must not see each other's cached answers: an outage case would otherwise be
     served a success cached by an earlier case."""
-    from legumista import tools_mine
+    from lis_mcp import tools_mine
     tools_mine.reset_cache()
-    from legumista import pubstatus
+    from lis_mcp import pubstatus
     with pubstatus._LOCK:
         pubstatus._CACHE.clear()
 
@@ -134,7 +134,7 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "… [truncated]"
 
 
-def as_client(client: str, tools: list, instructions: str, name: str = "legumista"):
+def as_client(client: str, tools: list, instructions: str, name: str = "lis-mcp"):
     """(tools, system) as `client` would present the server to the model."""
     instructions = instructions or ""
     if client == "full":
@@ -240,7 +240,7 @@ async def run_all(args, ai=None, judge_ai=None, on_record=None, done=frozenset()
     """Every case x repeat not in `done` ((case id, repeat) pairs already recorded);
     `on_record(record)` is called as each one finishes, so a crash loses one case at most."""
     from fastmcp import Client
-    from legumista.mcp_server import build_server
+    from lis_mcp.mcp_server import build_server
     if args.catalog:
         pin_catalog(args.catalog, args.allow_catalog_drift)
     cases = load_cases(args.cases)
@@ -291,14 +291,14 @@ def main(argv=None) -> int:
     parser.add_argument("--toolset", choices=("public", "full"), default="public",
                         help="which toolset the in-process server serves, and which "
                              "instructions it renders. 'full' writes into the workspace "
-                             "(LEGUMISTA_HOME, else the current directory).")
+                             "(LIS_MCP_HOME, else the current directory).")
     parser.add_argument("--client", choices=("full", "claude-code"), default="full",
                         help="how the model meets the server: 'full' (every definition "
                              "and the whole instructions up front) or 'claude-code' "
                              "(instructions cut at 4,096 characters, tools behind tool "
                              "search); see the module docstring")
-    parser.add_argument("--legumista-path",
-                        help="a checkout whose legumista package to evaluate (e.g. a "
+    parser.add_argument("--lis-mcp-path",
+                        help="a checkout whose lis_mcp package to evaluate (e.g. a "
                              "worktree of an earlier commit, for a baseline), instead "
                              "of this one")
     parser.add_argument("--server-kwargs",
@@ -329,15 +329,15 @@ def main(argv=None) -> int:
         parser.error("--api openai needs --base-url")
     if args.api == "openai" and args.client == "claude-code":
         parser.error("--client claude-code uses the Anthropic API's tool search")
-    if args.legumista_path:
-        # Before anything imports legumista: the server under test comes from there.
-        path = os.path.abspath(args.legumista_path)
-        if not os.path.isfile(os.path.join(path, "legumista", "__init__.py")):
-            # Without this, `import legumista` would fall through to this checkout's
+    if args.lis_mcp_path:
+        # Before anything imports lis_mcp: the server under test comes from there.
+        path = os.path.abspath(args.lis_mcp_path)
+        if not os.path.isfile(os.path.join(path, "lis_mcp", "__init__.py")):
+            # Without this, `import lis_mcp` would fall through to this checkout's
             # package and evaluate it under the other checkout's name.
-            parser.error(f"{path} has no legumista package: a checkout from before the "
-                         "package was renamed (it has legumista_agent) is evaluated with "
-                         "its own evals/run.py")
+            parser.error(f"{path} has no lis_mcp package: a checkout from before the "
+                         "package was renamed (it has legumista or legumista_agent) is "
+                         "evaluated with its own evals/run.py")
         sys.path.insert(0, path)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     done = set()

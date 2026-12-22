@@ -1,118 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.legumeinfo/legumista",
-  "title": "Legumista",
-  "description": "Legume genomics over MCP: the LIS Data Store catalog, InterMine queries, scholarly search, NCBI/EDirect, and pysam tools.",
+  "name": "org.legumeinfo/mcp",
+  "title": "Legume Information System MCP Server",
+  "description": "The official Legume Information System (LIS) MCP server: legume genomes, genes and traits.",
   "repository": {
     "url": "https://github.com/legumeinfo/legumista",
     "source": "github"
   },
   "websiteUrl": "https://github.com/legumeinfo/legumista",
   "version": "0.3.0",
-  "packages": [
+  "remotes": [
     {
-      "registryType": "pypi",
-      "registryBaseUrl": "https://pypi.org",
-      "identifier": "legumista",
-      "version": "0.3.0",
-      "runtimeHint": "uvx",
-      "transport": {
-        "type": "stdio"
-      },
-      "packageArguments": [
-        {
-          "type": "positional",
-          "value": "mcp",
-          "valueHint": "subcommand",
-          "description": "Start the MCP server (stdio) via `uvx legumista mcp`: the full toolset, which writes into the workspace. Append '--toolset public' to serve only the hosted server's read-only toolset, or '--allow-report' (full toolset, with a GitHub App configured) to serve report_data_issue."
-        }
-      ],
-      "environmentVariables": [
-        {
-          "name": "LEGUMISTA_CONTACT_EMAIL",
-          "description": "Your address, sent as the mailto to OpenAlex, Crossref and Unpaywall so requests use their polite pools, and to NCBI as EDirect's contact address. Recommended: paper_search, read_paper and verify_ids all query Crossref.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_CATALOG_URL",
-          "description": "Where to download the LIS catalog from on startup. Defaults to the published datastore-metadata release asset.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_CACHE_DIR",
-          "description": "Where the downloaded catalog is cached. Defaults to ~/.cache/legumista. A warm cache is what the server falls back to when the catalog host is unreachable.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_CATALOG_POLL",
-          "description": "Seconds between background catalog checks (conditional GET, so an unchanged catalog costs a 304). Default 86400; 0 disables.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_WEBHOOK_SECRET",
-          "description": "Shared secret enabling POST /catalog/refresh, authenticated with GitHub's X-Hub-Signature-256 HMAC scheme. Unset, the route is not registered at all. HTTP transport only.",
-          "isRequired": false,
-          "isSecret": true
-        },
-        {
-          "name": "LEGUMISTA_HOME",
-          "description": "Directory the genomics tools may read local files from (they are sandboxed to it). Defaults to the working directory; also settable with `legumista mcp -C DIR`.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_PYSAM_ALLOWED_URLS",
-          "description": "Optional comma-separated http(s) URL-prefix allowlist for the genomics tools; when unset, any public host is allowed (private/loopback are always blocked).",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_CATALOG_PATH",
-          "description": "Pin the server to a local catalog.json instead of downloading one: nothing is fetched and polling is off.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_TOOLSET",
-          "description": "Which tools to serve: 'full' (every tool, writing into the workspace; the default over stdio) or 'public' (the hosted server's fixed, read-only toolset; the default over HTTP).",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_DEPLOYMENT",
-          "description": "'public' makes report_data_issue file only after the user confirms in the client's own dialog, never on the agent's word after a preview. Tool annotations are honest on every deployment.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_GITHUB_APP_ID",
-          "description": "The GitHub App report_data_issue files issues as (with --allow-report). Give it only Issues read & write, installed only on the target repository. Unset, the tool is not served.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_GITHUB_APP_KEY_FILE",
-          "description": "Path to the GitHub App's private key (PEM). The server signs short-lived tokens with it; the key never leaves the server.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_GITHUB_APP_INSTALLATION_ID",
-          "description": "Optional: the App's installation ID. Unset, it is looked up from the target repository.",
-          "isRequired": false,
-          "isSecret": false
-        },
-        {
-          "name": "LEGUMISTA_REPORT_REPOS",
-          "description": "Where report_data_issue files, as service=owner/repo#label pairs. Defaults to datastore=matthewwiese/datastore-metadata#datastore-issue,mine=matthewwiese/datastore-metadata#mine-issue.",
-          "isRequired": false,
-          "isSecret": false
-        }
-      ]
+      "type": "streamable-http",
+      "url": "https://mcp.legumeinfo.org"
     }
   ]
 }

@@ -67,7 +67,7 @@ def _matches(item, text: str) -> bool:
 def unsupported_ids(answer: str, tool_texts: list) -> list:
     """Identifiers in the answer that appear in no tool result of the same session: the
     cheapest deterministic hallucination check there is."""
-    from legumista.tools_verify import extract_ids
+    from lis_mcp.tools_verify import extract_ids
     seen = "\n".join(tool_texts).lower()
     found = extract_ids(answer or "")
     return [i for kind in ("dois", "genes", "collections", "assemblies")
@@ -118,7 +118,7 @@ def summarize(cases: dict, records: list) -> dict:
     correct, wrong, declined = count(score=1), count(score=-1), count(score=0)
     calls = [c for g in graded for c in g["record"].get("tool_calls") or []]
     ids_in_answers = unsupported = 0
-    from legumista.tools_verify import extract_ids
+    from lis_mcp.tools_verify import extract_ids
     for g in graded:
         found = extract_ids(g["record"].get("answer") or "")
         ids_in_answers += sum(len(v) for v in found.values())

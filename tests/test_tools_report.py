@@ -8,10 +8,10 @@ import urllib.error
 
 import pytest
 
-from legumista import tools_catalog as C
-from legumista import tools_mine as M
-from legumista import tools_report as R
-from legumista.results import coerce
+from lis_mcp import tools_catalog as C
+from lis_mcp import tools_mine as M
+from lis_mcp import tools_report as R
+from lis_mcp.results import coerce
 
 _REAL_GITHUB = R._github
 
@@ -47,7 +47,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "CATALOG_PATH", str(path))
     C.reset()
     R.reset_auth()
-    monkeypatch.delenv("LEGUMISTA_DEPLOYMENT", raising=False)
+    monkeypatch.delenv("LIS_MCP_DEPLOYMENT", raising=False)
     monkeypatch.setattr(R, "_DAILY", {"day": "", "count": 0})
     readmes = {f"{K30076}/README": BAD_README,
                f"{HU}/README.Wm82.gnm1.div.Hu_Zhang_2020.yml": GOOD_README}
@@ -223,7 +223,7 @@ def test_the_users_own_answer_decides(world, monkeypatch):
 
 def test_a_public_server_never_files_on_the_agents_word(world, monkeypatch):
     token = _token_of(report(**TAXID_ARGS).text)
-    monkeypatch.setenv("LEGUMISTA_DEPLOYMENT", "public")
+    monkeypatch.setenv("LIS_MCP_DEPLOYMENT", "public")
     assert "nothing was filed" in report(**TAXID_ARGS).text
     assert "nothing was filed" in report(**TAXID_ARGS, confirm=token).text
     assert not [c for c in world["calls"] if c[0] == "POST"]
@@ -239,7 +239,7 @@ def test_a_duplicate_returns_the_existing_issue(world):
 
 
 def test_the_daily_cap_holds(world, monkeypatch):
-    monkeypatch.setenv("LEGUMISTA_REPORT_DAILY_LIMIT", "0")
+    monkeypatch.setenv("LIS_MCP_REPORT_DAILY_LIMIT", "0")
     token = _token_of(report(**TAXID_ARGS).text)
     out = report(**TAXID_ARGS, confirm=token)
     assert out.is_error and "reports for today" in out.text
@@ -252,9 +252,9 @@ def test_github_requests_never_follow_a_redirect():
 
 
 def test_the_repository_comes_from_configuration(monkeypatch):
-    monkeypatch.setenv("LEGUMISTA_REPORT_REPOS", "datastore=a/b#ds,mine=c/d#mi,bad=nope")
+    monkeypatch.setenv("LIS_MCP_REPORT_REPOS", "datastore=a/b#ds,mine=c/d#mi,bad=nope")
     assert R._repos() == {"datastore": ("a/b", "ds"), "mine": ("c/d", "mi")}
-    monkeypatch.delenv("LEGUMISTA_REPORT_REPOS")
+    monkeypatch.delenv("LIS_MCP_REPORT_REPOS")
     assert R._repos()["mine"] == ("matthewwiese/datastore-metadata", "mine-issue")
 
 
@@ -272,9 +272,9 @@ def app(tmp_path, monkeypatch):
                             serialization.NoEncryption())
     key_file = tmp_path / "app.pem"
     key_file.write_bytes(pem)
-    monkeypatch.setenv("LEGUMISTA_GITHUB_APP_ID", "1234")
-    monkeypatch.setenv("LEGUMISTA_GITHUB_APP_KEY_FILE", str(key_file))
-    monkeypatch.delenv("LEGUMISTA_GITHUB_APP_INSTALLATION_ID", raising=False)
+    monkeypatch.setenv("LIS_MCP_GITHUB_APP_ID", "1234")
+    monkeypatch.setenv("LIS_MCP_GITHUB_APP_KEY_FILE", str(key_file))
+    monkeypatch.delenv("LIS_MCP_GITHUB_APP_INSTALLATION_ID", raising=False)
     R.reset_auth()
     state = {"calls": [], "minted": 0, "public": key.public_key(), "pem": pem.decode(),
              "issue_error": None}
@@ -300,9 +300,9 @@ def app(tmp_path, monkeypatch):
 
 def test_the_app_is_required_to_serve_the_tool(app, monkeypatch, tmp_path):
     assert R._app_configured()
-    monkeypatch.setenv("LEGUMISTA_GITHUB_APP_KEY_FILE", str(tmp_path / "absent.pem"))
+    monkeypatch.setenv("LIS_MCP_GITHUB_APP_KEY_FILE", str(tmp_path / "absent.pem"))
     assert not R._app_configured() and R.report_tools(allow_report=True) == []
-    monkeypatch.delenv("LEGUMISTA_GITHUB_APP_ID")
+    monkeypatch.delenv("LIS_MCP_GITHUB_APP_ID")
     assert not R._app_configured()
 
 
@@ -329,7 +329,7 @@ def test_a_token_is_reused_until_it_nears_expiry(app, monkeypatch):
 
 
 def test_a_configured_installation_skips_the_lookup(app, monkeypatch):
-    monkeypatch.setenv("LEGUMISTA_GITHUB_APP_INSTALLATION_ID", "99")
+    monkeypatch.setenv("LIS_MCP_GITHUB_APP_INSTALLATION_ID", "99")
     R._github("GET", "/repos/o/r/issues")
     assert [c[1] for c in app["calls"]][:1] == ["/app/installations/99/access_tokens"]
 
@@ -342,7 +342,7 @@ def test_an_app_not_installed_on_the_repo_says_so(app):
 def test_a_bad_key_never_leaks_into_the_error(app, monkeypatch, tmp_path):
     bad = tmp_path / "bad.pem"
     bad.write_text("-----BEGIN RSA PRIVATE KEY-----\nnot-a-key-SECRETBYTES\n")
-    monkeypatch.setenv("LEGUMISTA_GITHUB_APP_KEY_FILE", str(bad))
+    monkeypatch.setenv("LIS_MCP_GITHUB_APP_KEY_FILE", str(bad))
     with pytest.raises(R.GitHubError) as err:
         R._github("GET", "/repos/o/r/issues")
     assert "could not sign" in str(err.value) and "SECRETBYTES" not in str(err.value)
@@ -356,7 +356,7 @@ def test_calls_outside_a_repository_are_refused(app):
 def test_neither_key_nor_token_reaches_a_reply(world, app, monkeypatch):
     """Filing end to end through the App: a GitHub failure is reported by status and
     message only."""
-    monkeypatch.setenv("LEGUMISTA_REPORT_REPOS", "datastore=o/r#datastore-issue")
+    monkeypatch.setenv("LIS_MCP_REPORT_REPOS", "datastore=o/r#datastore-issue")
     monkeypatch.setattr(R, "_github", _REAL_GITHUB)     # `world` fakes it; use the real one
     app["issue_error"] = "GitHub returned HTTP 401: Bad credentials"
     token = _token_of(report(**TAXID_ARGS).text)

@@ -6,10 +6,10 @@ import os
 
 import pytest
 
-pysam = pytest.importorskip("pysam", reason="pysam is a legumista dependency — reinstall the package")
+pysam = pytest.importorskip("pysam", reason="pysam is a lis-mcp dependency — reinstall the package")
 
-from legumista import config
-from legumista import tools_pysam as P
+from lis_mcp import config
+from lis_mcp import tools_pysam as P
 
 
 @pytest.fixture

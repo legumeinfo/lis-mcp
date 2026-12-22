@@ -1,10 +1,7 @@
 {
   "mcpServers": {
-    "legumista-dev": {
-      "command": "legumista",
-      "args": [
-        "mcp"
-      ]
+    "lis-mcp-dev": {
+      "command": "lis-mcp"
     }
   }
 }

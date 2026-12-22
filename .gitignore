@@ -13,12 +13,12 @@ __pycache__/
 .DS_Store
 *.swp
 
-# Docker Compose's environment file. Holds LEGUMISTA_WEBHOOK_SECRET, so it must never
+# Docker Compose's environment file. Holds LIS_MCP_WEBHOOK_SECRET, so it must never
 # be committed. `.env.example` is the checked-in template.
 .env
 
 # The LIS catalog is a downloaded build artifact, not source: the server fetches it
-# from LEGUMISTA_CATALOG_URL and caches it. A local copy here pins the server to it,
+# from LIS_MCP_CATALOG_URL and caches it. A local copy here pins the server to it,
 # which is useful for offline work and must never be committed back.
 /catalog.json
 
@@ -31,6 +31,10 @@ __pycache__/
 
 # Evaluation transcripts written by `python -m evals.run --out runs/...`.
 /runs/
+
+# Private keys: the MCP Registry signing key (docs/self-hosting.md, "Publishing a
+# release") and the GitHub App key for report_data_issue. Never commit them.
+*.pem
 
 # DSCensor checkout for tests (scripts/fetch-dscensor.sh; CI checks it out here too).
 /_deps/

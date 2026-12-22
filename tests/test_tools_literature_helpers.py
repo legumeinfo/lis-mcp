@@ -3,9 +3,9 @@ result cap, and the SSRF guard (net), none of which need the network (the SSRF c
 use literal IPs, which resolve locally)."""
 import pytest
 
-from legumista import net, results
-from legumista import tools_literature as N
-from legumista.net import BlockedURLError, _validate_url
+from lis_mcp import net, results
+from lis_mcp import tools_literature as N
+from lis_mcp.net import BlockedURLError, _validate_url
 
 
 # --- identifier / text helpers -------------------------------------------------------

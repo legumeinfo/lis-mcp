@@ -1,7 +1,7 @@
 """Suite-wide isolation.
 
 Two globals would otherwise leak between the tests and the developer's machine: the
-catalog cache directory (a real one exists at ~/.cache/legumista once the server has run
+catalog cache directory (a real one exists at ~/.cache/lis-mcp once the server has run
 once) and the webhook secret. A test that expects "no catalog" would quietly pass or fail
 depending on whether the machine happened to have a cached one, which is exactly the kind
 of failure that only shows up in CI.
@@ -17,30 +17,30 @@ from pathlib import Path
 import pytest
 
 # --- DSCensor ----------------------------------------------------------------------------
-# Resolved here, before any test module imports legumista.tools_catalog (which reads
-# LEGUMISTA_DSCENSOR_PATH once, at import).
+# Resolved here, before any test module imports lis_mcp.tools_catalog (which reads
+# LIS_MCP_DSCENSOR_PATH once, at import).
 _REPO = Path(__file__).resolve().parent.parent
 _DEFAULT_DSCENSOR = _REPO / "_deps" / "microservices" / "dscensor"   # CI's path, and
                                                                       # scripts/fetch-dscensor.sh's
-_OPT_OUT = "LEGUMISTA_TEST_WITHOUT_DSCENSOR"
+_OPT_OUT = "LIS_MCP_TEST_WITHOUT_DSCENSOR"
 
 
 def _find_dscensor():
-    """Where DSCensor comes from: an installed package, else LEGUMISTA_DSCENSOR_PATH, else
+    """Where DSCensor comes from: an installed package, else LIS_MCP_DSCENSOR_PATH, else
     the checkout under _deps/. Returns (description, problem); problem is None if found."""
-    configured = os.environ.get("LEGUMISTA_DSCENSOR_PATH", "")
+    configured = os.environ.get("LIS_MCP_DSCENSOR_PATH", "")
     candidate = Path(configured) if configured else _DEFAULT_DSCENSOR
     if (candidate / "dscensor" / "catalog.py").is_file():
-        os.environ["LEGUMISTA_DSCENSOR_PATH"] = str(candidate)
+        os.environ["LIS_MCP_DSCENSOR_PATH"] = str(candidate)
         if str(candidate) not in sys.path:
             sys.path.insert(0, str(candidate))
-        return f"{candidate} ({'LEGUMISTA_DSCENSOR_PATH' if configured else '_deps/'})", None
+        return f"{candidate} ({'LIS_MCP_DSCENSOR_PATH' if configured else '_deps/'})", None
     try:
         import dscensor.catalog  # noqa: F401
         return f"installed package ({Path(dscensor.catalog.__file__).parent})", None
     except ImportError:
         pass
-    where = (f"LEGUMISTA_DSCENSOR_PATH={configured} has no dscensor/catalog.py"
+    where = (f"LIS_MCP_DSCENSOR_PATH={configured} has no dscensor/catalog.py"
              if configured else f"no checkout at {_DEFAULT_DSCENSOR}")
     return None, where
 
@@ -57,17 +57,17 @@ def pytest_configure(config):
         raise pytest.UsageError(
             f"DSCensor not found ({_DSCENSOR_PROBLEM}), so about 270 catalog-backed tests "
             "would skip. Run scripts/fetch-dscensor.sh (clones the legumista-interop branch "
-            "into _deps/), or point LEGUMISTA_DSCENSOR_PATH at a checkout's dscensor/ "
+            "into _deps/), or point LIS_MCP_DSCENSOR_PATH at a checkout's dscensor/ "
             f"directory. To run without them anyway, set {_OPT_OUT}=1.")
 
 
 @pytest.fixture(autouse=True)
 def _isolate_catalog_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("LEGUMISTA_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.delenv("LEGUMISTA_CATALOG_URL", raising=False)
-    monkeypatch.delenv("LEGUMISTA_WEBHOOK_SECRET", raising=False)
-    monkeypatch.delenv("LEGUMISTA_TOOLSET", raising=False)
-    monkeypatch.setenv("LEGUMISTA_CATALOG_POLL", "0")   # never start a poller in tests
+    monkeypatch.setenv("LIS_MCP_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("LIS_MCP_CATALOG_URL", raising=False)
+    monkeypatch.delenv("LIS_MCP_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("LIS_MCP_TOOLSET", raising=False)
+    monkeypatch.setenv("LIS_MCP_CATALOG_POLL", "0")   # never start a poller in tests
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +75,7 @@ def _forget_served_tools():
     """`build_server` records the tools it served, and tool replies word their follow-up
     hints by it. Without this, a reply's wording would depend on which server the
     previous test happened to build."""
-    from legumista import toolsets
+    from lis_mcp import toolsets
     toolsets.set_served(None)
     yield
     toolsets.set_served(None)

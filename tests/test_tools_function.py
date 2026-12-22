@@ -4,9 +4,9 @@ import sys
 
 import pytest
 
-from legumista import tools_catalog as C
-from legumista import tools_function as F
-from legumista import tools_mine as M
+from lis_mcp import tools_catalog as C
+from lis_mcp import tools_function as F
+from lis_mcp import tools_mine as M
 
 if C.DSCENSOR_PATH and C.DSCENSOR_PATH not in sys.path:
     sys.path.insert(0, C.DSCENSOR_PATH)

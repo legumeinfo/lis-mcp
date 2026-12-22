@@ -1,4 +1,4 @@
-# Legumista's tools
+# The MCP server's tools
 
 The assistant decides which tools to call, so you never need to name one. This page
 says what each tool does, how to read what it reports, and where the data falls short.

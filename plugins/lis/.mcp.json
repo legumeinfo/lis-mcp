@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "lis": {
+      "type": "http",
+      "url": "https://mcp.legumeinfo.org"
+    }
+  }
+}

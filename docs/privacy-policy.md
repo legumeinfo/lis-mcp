@@ -1,4 +1,4 @@
-# Legumista privacy policy
+# Legume Information System MCP Server privacy policy
 
 > **DRAFT for approval. Not published.** Items in [brackets] need a decision or a fact
 > from production before this goes live. Matt Wiese approves the final text.
@@ -6,7 +6,8 @@
 Effective 2027-01-01. Operated by the National Center for Genome Resources (NCGR) for the
 Legume Information System (LIS).
 
-Legumista is a Model Context Protocol (MCP) server at `https://mcp.legumeinfo.org`. AI
+The Legume Information System MCP Server is a Model Context Protocol (MCP) server at
+`https://mcp.legumeinfo.org`. AI
 assistants such as Claude and ChatGPT connect to it to look up legume genomics data and
 scientific literature for their users. This policy covers that server. It does not cover
 the AI assistant you use, which has its own privacy policy, or the LIS website.
@@ -22,7 +23,7 @@ the AI assistant you use, which has its own privacy policy, or the LIS website.
 
 ## What the server receives
 
-Your AI assistant decides when to call a Legumista tool, and sends the server only that
+Your AI assistant decides when to call one of the server's tools, and sends the server only that
 call: the tool's name and its arguments, such as a gene ID, a species name or a search
 phrase. The server does not receive your conversation, your name, your email address or
 your account with the assistant.
@@ -95,7 +96,7 @@ information beyond the request log above.
 
 ## Your choices
 
-You can use your AI assistant without connecting Legumista, or disconnect it at any time.
+You can use your AI assistant without connecting the server, or disconnect it at any time.
 To ask about, or ask us to delete, log entries tied to a network address you used, contact
 us below.
 

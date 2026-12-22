@@ -1,13 +1,14 @@
-# Container distribution of the legumista MCP server (stdio by default).
+# Container distribution of the Legume Information System (LIS) MCP server (stdio by default).
 #
-# The primary distribution channel is PyPI + `uvx` (see docs/self-hosting.md, "Run it on
-# your computer"); this image is the secondary, container channel. The OCI label lets the
-# official MCP Registry verify an `oci` package entry pointing at a pushed image.
+# This image is how the server is distributed for local use (see docs/self-hosting.md);
+# the package is not on PyPI. compose.yaml runs it as a long-lived HTTP service. The OCI
+# label lets the official MCP Registry verify an `oci` package entry, should an image
+# ever be pushed to a public registry.
 #
-#   docker build -t legumista .
-#   docker run --rm -i legumista                       # stdio; -i keeps stdin open
-#   docker run --rm -d --name legumista -p 8000:8000 \
-#       legumista -t http --host 0.0.0.0            # HTTP at http://127.0.0.1:8000/mcp
+#   docker build -t lis-mcp .
+#   docker run --rm -i lis-mcp                         # stdio; -i keeps stdin open
+#   docker run --rm -d --name lis-mcp -p 8000:8000 \
+#       lis-mcp -t http --host 0.0.0.0              # HTTP at http://127.0.0.1:8000/mcp
 #
 # The transport flag is `-t http` / `--transport http` (there is no `--http`), and
 # `--host 0.0.0.0` is required: bound to the default 127.0.0.1 the server is reachable
@@ -26,38 +27,38 @@
 #
 # The lis_* tools read a CATALOG rather than crawling data.legumeinfo.org. The catalog is
 # DATA, not code: it is NOT baked into this image. The server downloads it on startup from
-# LEGUMISTA_CATALOG_URL and caches it under LEGUMISTA_CACHE_DIR, so a rebuilt catalog
+# LIS_MCP_CATALOG_URL and caches it under LIS_MCP_CACHE_DIR, so a rebuilt catalog
 # reaches a running container without a new image. The build stays hermetic -- nothing is
 # fetched here.
 #
 # Persist the cache across restarts (optional, but it means a restart during a GitHub
 # outage still comes up serving the last good catalog):
 #
-#   docker run -v legumista-cache:/var/cache/legumista ... legumista
+#   docker run -v lis-mcp-cache:/var/cache/lis-mcp ... lis-mcp
 #
 # Pin a specific catalog instead, bypassing the download entirely. The pin is named by an
 # environment variable and mounted outside /work, the workspace the genomics tools may
 # write into — nothing a tool writes can change which catalog the server serves:
 #
-#   docker run --rm -i -v /path/to/catalog.json:/etc/legumista/catalog.json:ro \
-#       -e LEGUMISTA_CATALOG_PATH=/etc/legumista/catalog.json legumista
+#   docker run --rm -i -v /path/to/catalog.json:/etc/lis-mcp/catalog.json:ro \
+#       -e LIS_MCP_CATALOG_PATH=/etc/lis-mcp/catalog.json lis-mcp
 #
 # Refresh a running container the moment a new catalog is published -- set a secret and
 # point a GitHub webhook (or any signed POST) at /catalog/refresh:
 #
-#   docker run -e LEGUMISTA_WEBHOOK_SECRET=... -p 8000:8000 legumista -t http --host 0.0.0.0
+#   docker run -e LIS_MCP_WEBHOOK_SECRET=... -p 8000:8000 lis-mcp -t http --host 0.0.0.0
 #
 # The `dscensor` package supplies the CatalogController and IS cloned below, since it is
 # not on PyPI yet.
 FROM python:3.12-slim
 
-LABEL io.modelcontextprotocol.server.name="io.github.legumeinfo/legumista"
+LABEL io.modelcontextprotocol.server.name="org.legumeinfo/mcp"
 
 ENV PYTHONUNBUFFERED=1
 
 # Optional: an NCBI API key raises the Entrez rate limit from 3 to 10 requests/second.
 # EDirect picks it up from the environment. Pass at run time:
-#   docker run -e NCBI_API_KEY=... legumista
+#   docker run -e NCBI_API_KEY=... lis-mcp
 #   https://ncbiinsights.ncbi.nlm.nih.gov/2017/11/02/new-api-keys-for-the-e-utilities/
 
 # ca-certificates: htslib's vendored libcurl needs a CA bundle to read https:// genomics
@@ -123,14 +124,14 @@ RUN set -eux; \
 # happens in CI or by hand; this server only ever reads the catalog.json it produces.
 ARG DSCENSOR_REPO=https://github.com/legumeinfo/microservices.git
 ARG DSCENSOR_REF=legumista-interop
-ENV LEGUMISTA_DSCENSOR_PATH=/opt/dscensor
+ENV LIS_MCP_DSCENSOR_PATH=/opt/dscensor
 RUN set -eux; \
     apt-get update && apt-get install -y --no-install-recommends git; \
     rm -rf /var/lib/apt/lists/*; \
     git clone --depth 1 --branch "$DSCENSOR_REF" "$DSCENSOR_REPO" /tmp/microservices; \
-    mv /tmp/microservices/dscensor "$LEGUMISTA_DSCENSOR_PATH"; \
+    mv /tmp/microservices/dscensor "$LIS_MCP_DSCENSOR_PATH"; \
     rm -rf /tmp/microservices; \
-    test -f "$LEGUMISTA_DSCENSOR_PATH/dscensor/catalog.py" \
+    test -f "$LIS_MCP_DSCENSOR_PATH/dscensor/catalog.py" \
       || { echo "ERROR: $DSCENSOR_REF carries no dscensor/catalog.py" >&2; exit 1; }
 
 WORKDIR /src
@@ -141,31 +142,31 @@ RUN pip install --no-cache-dir .
 # touch only the workspace and the cache below — rather than as root. The two
 # directories are created and chowned BEFORE the VOLUME line, so a new named volume
 # inherits the ownership. (A cache volume created by an older, root-run image stays
-# root-owned: `docker volume rm legumista-cache` once, or chown it, and the next start
+# root-owned: `docker volume rm lis-mcp-cache` once, or chown it, and the next start
 # re-downloads the catalog.)
-RUN groupadd --system --gid 10001 legumista \
+RUN groupadd --system --gid 10001 lis-mcp \
     && useradd --system --uid 10001 --gid 10001 --no-create-home \
-        --home-dir /nonexistent --shell /usr/sbin/nologin legumista \
-    && mkdir -p /var/cache/legumista /work \
-    && chown legumista:legumista /var/cache/legumista /work
+        --home-dir /nonexistent --shell /usr/sbin/nologin lis-mcp \
+    && mkdir -p /var/cache/lis-mcp /work \
+    && chown lis-mcp:lis-mcp /var/cache/lis-mcp /work
 
 # The downloaded catalog lands here, and htslib's scratch directory (the genomics
 # workers' cwd, where remote indexes are cached) beside it. A named volume on this path
 # survives `docker run --rm` and restarts, so a container that starts while the release
 # host is unreachable still has its last good catalog to fall back on.
-ENV LEGUMISTA_CACHE_DIR=/var/cache/legumista
-VOLUME /var/cache/legumista
+ENV LIS_MCP_CACHE_DIR=/var/cache/lis-mcp
+VOLUME /var/cache/lis-mcp
 
 # The workspace: local file arguments to the genomics tools are confined here, and
 # the full toolset's output lands here.
 WORKDIR /work
-USER legumista
+USER lis-mcp
 
 # Fail the build if the served toolset is not actually complete: every tool the MCP
 # server advertises must be present, and the four CLI-backed ones must really be callable.
 RUN set -eux; \
     python -c "\
-from legumista.mcp_server import build_server, _HANDLERS; \
+from lis_mcp.mcp_server import build_server, _HANDLERS; \
 build_server(); \
 missing = {'lis_find','lis_files','lis_gene','samtools','bcftools','read_region',\
 'ncbi_datasets','ncbi_entrez','read_paper',\
@@ -185,18 +186,18 @@ import pysam, importlib; \
 importlib.import_module('pysam.bcftools'); \
 print('htslib', pysam.__samtools_version__)"; \
     python -c "\
-import sys, os; sys.path.insert(0, os.environ['LEGUMISTA_DSCENSOR_PATH']); \
+import sys, os; sys.path.insert(0, os.environ['LIS_MCP_DSCENSOR_PATH']); \
 from dscensor.catalog import CatalogController; \
 print('dscensor CatalogController importable')"; \
     python -c "\
-from legumista import catalog_source as s, webhook as w; \
+from lis_mcp import catalog_source as s, webhook as w; \
 assert s.catalog_url().startswith('https://'), s.catalog_url(); \
 assert s.cache_dir().is_dir(), s.cache_dir(); \
 assert w.register.__doc__; \
 print('catalog source', s.catalog_url()); \
 print('cache dir', s.cache_dir())"
 
-# Everything is one command: start the MCP server with `legumista mcp` (stdio by default).
+# Everything is one command: start the MCP server with `lis-mcp` (stdio by default).
 # Extra args (e.g. -t http, --toolset full) pass straight through.
 # Documents the HTTP port; publish it with -p. Deliberately no HEALTHCHECK: the
 # default transport is stdio, which serves no HTTP endpoint, so a baked-in probe
@@ -206,4 +207,4 @@ print('cache dir', s.cache_dir())"
 # (the HTTP server answers GET /health with 200, and leaves it out of its request log.)
 EXPOSE 8000
 
-ENTRYPOINT ["legumista", "mcp"]
+ENTRYPOINT ["lis-mcp"]

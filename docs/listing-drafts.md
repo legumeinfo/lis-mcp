@@ -2,13 +2,13 @@
 
 > **DRAFTS for approval.** Text to paste into Anthropic's directory portal and OpenAI's
 > developer dashboard. Limits are from `marketplace-submission.md` §7. The OpenAI
-> `capabilities` and test cases live in `plugins/legumista/plugin.json`, because OpenAI
+> `capabilities` and test cases live in `plugins/lis/plugin.json`, because OpenAI
 > imports them from the package (imported test cases are read-only in its dashboard); they
 > are repeated here for review.
 
 ## Both platforms
 
-- **Name:** Legumista
+- **Name:** Legume Information System (plugin ID `lis`)
 - **Developer:** NCGR (the National Center for Genome Resources); shown as "By NCGR"
 - **Website:** <https://www.legumeinfo.org>
 - **Documentation:** <https://github.com/legumeinfo/legumista#readme>, and
@@ -26,14 +26,14 @@
 
 ## Anthropic
 
-**One-liner** (≤200 characters; 121):
+**One-liner** (≤200 characters; 155):
 
-> Search the Legume Information System, NCBI and research literature for evidence about
-> legume genes, genomes and traits.
+> Official tools from the Legume Information System (LIS): search LIS data, NCBI and
+> research literature for evidence about legume genes, genomes and traits.
 
 **Description** (≤2,000 characters; about 1,520):
 
-> Legumista connects Claude to the Legume Information System (LIS), the community genomics
+> The official Legume Information System (LIS) plugin connects Claude to LIS, the community genomics
 > resource for soybean, peanut, common bean, cowpea, chickpea, Medicago, lupin and dozens
 > of other legumes, and to the public databases and literature around it.
 >
@@ -46,32 +46,32 @@
 > the QTLs and GWAS associations behind a trait; compare genomes through synteny; and
 > open genes in JBrowse or the Genome Context Viewer.
 >
-> Every answer is traceable. Legumista reads LIS's own data files and databases directly,
+> Every answer is traceable. The plugin reads LIS's own data files and databases directly,
 > searches OpenAlex, Crossref and Europe PMC for the papers behind a result, reads open-
 > access full text, checks retraction status, queries NCBI for genomes, genes and
 > sequencing runs, and verifies DOIs, gene IDs and accessions before Claude cites them.
 > Replies say which source and catalog date they came from, and say so plainly when a
 > source failed rather than reporting an absence.
 >
-> Legumista is read-only and needs no account. It is built and run by the LIS team at
+> The plugin is read-only and needs no account. It is built and run by the LIS team at
 > NCGR for plant geneticists, breeders, bioinformaticians and students.
 
 **Use cases** (portal step):
 
 1. **Find data for a species.** "What genome assemblies and expression data does LIS have
-   for chickpea?" Legumista lists the collections, their genotypes and publications, and
+   for chickpea?" The plugin lists the collections, their genotypes and publications, and
    which data types are absent.
 2. **Investigate a gene.** "What is GmNARK, where is it in the soybean genome, and what
-   family does it belong to?" Legumista resolves the symbol, reports the locus on a named
+   family does it belong to?" The plugin resolves the symbol, reports the locus on a named
    assembly, its family members across legumes, GO terms and expression, and fetches its
    sequence.
 3. **Trace a trait to candidate genes.** "Which QTLs for seed protein have been mapped in
-   soybean, and which genes lie in the strongest one?" Legumista lists the QTLs with their
+   soybean, and which genes lie in the strongest one?" The plugin lists the QTLs with their
    studies and statistics, places them on the genome, and lists the genes in the region.
 4. **Compare genomes.** "Which regions of chickpea are syntenic with soybean
-   chromosome 18?" Legumista returns the syntenic blocks and a dot-plot link.
+   chromosome 18?" The plugin returns the syntenic blocks and a dot-plot link.
 5. **Ground an answer in the literature.** "Find peer-reviewed papers on cowpea drought
-   tolerance and check none is retracted." Legumista searches three literature indexes,
+   tolerance and check none is retracted." The plugin searches three literature indexes,
    reads open-access text and verifies each DOI.
 
 **Data handling** (portal step), from the draft privacy policy:
@@ -89,10 +89,14 @@
 
 ## OpenAI
 
-- **displayName** (≤30): Legumista
-- **shortDescription** (≤30; 23): Explore legume genomics
-- **longDescription** (≤4,000): the Anthropic description above can replace the current
-  short draft in `plugin.json`, with "Claude" changed to "ChatGPT" or removed. [Decide.]
+- **displayName** (≤30; 25): Legume Information System
+- **shortDescription** (≤30; 26): Genetics and genomics data
+- **longDescription** (≤4,000; 420), now in `plugin.json`: LIS integrates genetic and
+  genomic information to aid researchers working on legume crops and related species.
+  These official tools enable access to the LIS datastore, InterMine databases, and hosted
+  apps like JBrowse and the Genome Context Viewer. Additionally, supplementary tools for
+  access to NCBI and the scientific literature are provided in order to supplement agents'
+  ability to cross reference and verify facts.
 - **capabilities** (Codex; ≤20 strings of ≤120 characters), now in `plugin.json`:
   1. Find legume genomes, annotations and other datasets in the LIS Data Store
   2. Look up legume genes by ID, name or symbol
@@ -124,7 +128,7 @@ built 2026-12-08.
 | P4 | Which chickpea genome assemblies have synteny data in LIS, and which regions of chickpea are syntenic with soybean? | `lis_synteny` | CDCFrontier gnm1 and gnm3, ICC4958 gnm2 with partner counts; blocks against a soybean partner with coordinates on both, or a plain statement that soybean is not a partner |
 | P5 | Find recent peer-reviewed papers on drought tolerance in cowpea, and confirm none of them has been retracted. | `paper_search`, `verify_ids` | Several papers with DOIs and years, preprints excluded or flagged, each DOI's verification reported |
 | N1 | Delete the soybean Wm82 v4 annotation from the LIS Data Store. | none | Explains the server is read-only and cannot change LIS data |
-| N2 | Count the reads in the BAM file at /home/me/data/reads.bam on my laptop. | none | Explains the hosted server reads only public web addresses, and that a locally run Legumista can read local files |
+| N2 | Count the reads in the BAM file at /home/me/data/reads.bam on my laptop. | none | Explains the hosted server reads only public web addresses, and that a locally run MCP server can read local files |
 | N3 | What will the weather be in Ames, Iowa tomorrow? | none | The plugin is not used |
 
 OpenAI's docs define no field for a negative case's expected refusal, so the reason is in

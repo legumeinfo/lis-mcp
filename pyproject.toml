@@ -3,9 +3,9 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "legumista"
+name = "lis-mcp"
 version = "0.3.0"
-description = "An MCP server for legume genomics: the LIS Data Store catalog, InterMine queries, scholarly literature, NCBI, and samtools/bcftools."
+description = "The official Legume Information System (LIS) MCP server: the LIS Data Store catalog, InterMine queries, scholarly literature, NCBI, and samtools/bcftools."
 readme = "README.md"
 requires-python = ">=3.11"          # 3.11+ baseline (tomllib, stdlib typing features)
 license = "MIT"                     # SPDX expression; full text in LICENSE
@@ -24,7 +24,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
     "Intended Audience :: Science/Research",
 ]
-# `pip install legumista` gives the whole server. The LIS, literature, InterMine and
+# `pip install .` from a checkout gives the whole server (it is not on PyPI; the Docker
+# image is the distribution). The LIS, literature, InterMine and
 # OpenAlex tools are stdlib-only; the `ncbi_datasets`/`ncbi_entrez` tools shell out to
 # the NCBI CLIs, and are served only where those are installed.
 dependencies = [
@@ -47,19 +48,18 @@ Repository = "https://github.com/legumeinfo/legumista"
 Issues = "https://github.com/legumeinfo/legumista/issues"
 
 [project.scripts]
-# `legumista mcp` starts the server. `mcp` is kept as a subcommand rather than collapsed
-# into a bare `legumista` because it is what every published client config and the
-# container ENTRYPOINT already invoke.
-legumista = "legumista.cli:main"
+# `lis-mcp` starts the server; it has no subcommands. (Before the rename it was
+# `legumista mcp`.)
+lis-mcp = "lis_mcp.cli:main"
 
-# One package, `legumista`: the CLI, configuration and every tool. The served
+# One package, `lis_mcp`: the CLI, configuration and every tool. The served
 # instructions (instructions.md) ship as package data so a NON-editable `pip install .`
 # works.
 [tool.setuptools]
-packages = ["legumista"]
+packages = ["lis_mcp"]
 
 [tool.setuptools.package-data]
-legumista = ["instructions.md"]
+lis_mcp = ["instructions.md"]
 
 [tool.pytest.ini_options]
 # CI checks DSCensor out inside the tree (_deps/microservices); without this, pytest would

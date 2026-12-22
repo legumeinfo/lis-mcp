@@ -6,7 +6,7 @@ import urllib.error
 
 import pytest
 
-from legumista import pubstatus as P
+from lis_mcp import pubstatus as P
 
 
 @pytest.fixture(autouse=True)

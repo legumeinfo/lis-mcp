@@ -1,17 +1,17 @@
-# Legumista terms of service
+# Legume Information System MCP Server terms of service
 
 > **DRAFT for approval. Not published.** The governing-law section needs a decision. Matt
 > Wiese approves the final text; NCGR may want its counsel to review it, in particular the
 > disclaimer, liability and governing-law sections.
 
-Effective 2027-01-01. These terms govern your use of the Legumista MCP server at
+Effective 2027-01-01. These terms govern your use of the Legume Information System MCP Server at
 `https://mcp.legumeinfo.org` (the "service"), operated by the National Center for Genome
 Resources (NCGR) for the Legume Information System (LIS). By connecting to the service,
 directly or through an AI assistant, you agree to them.
 
 ## The service
 
-Legumista gives AI assistants read-only access to legume genomics data held by LIS and to
+The service gives AI assistants read-only access to legume genomics data held by LIS and to
 public scientific databases and literature. It is provided free of charge for research and
 education. It has no accounts and stores nothing on your behalf. Its privacy practices are
 described in the [privacy policy](privacy-policy.md).
@@ -51,7 +51,7 @@ this page with a new effective date; continuing to use the service means accepti
 
 ## Open source
 
-Legumista's code is open source under the MIT licence:
+The service's code is open source under the MIT licence:
 <https://github.com/legumeinfo/legumista>. That licence covers the code; these terms cover
 the hosted service.
 

@@ -14,14 +14,14 @@ def _read(traversable):
 
 
 def test_the_instructions_are_bundled():
-    spec = resources.files("legumista") / "instructions.md"
+    spec = resources.files("lis_mcp") / "instructions.md"
     assert spec.is_file(), "instructions.md is not packaged"
     assert len(_read(spec).strip()) > 1000, "the served instructions look truncated"
 
 
 def test_the_package_ships_no_other_markdown():
     """A stray .md beside the instructions would ship to every install unread."""
-    names = {p.name for p in resources.files("legumista").iterdir() if p.name.endswith(".md")}
+    names = {p.name for p in resources.files("lis_mcp").iterdir() if p.name.endswith(".md")}
     assert names == {"instructions.md"}, f"unexpected bundled markdown: {names}"
 
 
@@ -45,14 +45,14 @@ CONFIGS = [("public", False), ("full", False), ("full", True)]
 
 
 def _template() -> str:
-    return _read(resources.files("legumista") / "instructions.md")
+    return _read(resources.files("lis_mcp") / "instructions.md")
 
 
 def _served(toolset, allow_report) -> set:
     """The tool names a server with these settings serves. report_data_issue also needs
     a GitHub App, faked here."""
-    from legumista import tools_report
-    from legumista.mcp_server import served_tools
+    from lis_mcp import tools_report
+    from lis_mcp.mcp_server import served_tools
     real = tools_report._app_configured
     tools_report._app_configured = lambda: True
     try:
@@ -62,7 +62,7 @@ def _served(toolset, allow_report) -> set:
 
 
 def _rendered(config) -> tuple:
-    from legumista.toolsets import render
+    from lis_mcp.toolsets import render
     served = _served(*config)
     return served, render(_template(), served)
 
@@ -161,8 +161,8 @@ def _served_descriptions(config) -> dict:
 
     from fastmcp import Client
 
-    from legumista import tools_report
-    from legumista.mcp_server import build_server
+    from lis_mcp import tools_report
+    from lis_mcp.mcp_server import build_server
     toolset, allow_report = config
     real = tools_report._app_configured
     tools_report._app_configured = lambda: True
@@ -192,13 +192,13 @@ def test_descriptions_fit_and_name_only_served_tools(config):
 
 
 def test_template_markers_name_only_real_tools():
-    from legumista.toolsets import template_tool_names
+    from lis_mcp.toolsets import template_tool_names
     unknown = template_tool_names(_template()) - _all_tool_names()
     assert not unknown, f"the template's markers name tools that do not exist: {unknown}"
 
 
 def test_capabilities_name_only_real_tools():
-    from legumista.toolsets import CAPABILITIES
+    from lis_mcp.toolsets import CAPABILITIES
     unknown = {tool for tool, _ in CAPABILITIES.values()} - _all_tool_names()
     assert not unknown, f"capabilities name tools that do not exist: {unknown}"
 
@@ -206,7 +206,7 @@ def test_capabilities_name_only_real_tools():
 def test_without_the_outside_tools_the_instructions_point_to_other_connectors():
     """A toolset without the literature and NCBI tools still says what to carry to them,
     and from where, without naming tools this server lacks."""
-    from legumista.toolsets import render
+    from lis_mcp.toolsets import render
     lis_only = {n for n in _served("public", False)
                 if n.startswith(("lis_", "mine_")) or n in (
                     "verify_ids", "samtools", "bcftools", "read_region",

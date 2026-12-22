@@ -111,7 +111,7 @@ class _ScriptedModel:
 
 def test_the_runner_records_tool_errors_and_the_final_answer():
     from fastmcp import Client
-    from legumista.mcp_server import build_server
+    from lis_mcp.mcp_server import build_server
 
     async def go():
         server = build_server()
@@ -245,7 +245,7 @@ class _SearchingModel:
 
 def test_the_runner_records_tool_searches_and_runs_only_client_tools():
     from fastmcp import Client
-    from legumista.mcp_server import build_server
+    from lis_mcp.mcp_server import build_server
 
     async def go():
         server = build_server()
@@ -285,8 +285,8 @@ def test_the_judge_sends_temperature_only_where_it_is_accepted():
 
 
 def test_server_kwargs_suit_the_checkout_under_test():
-    def new(name="legumista", *, toolset="full", allow_report=False): ...
-    def old(name="legumista", *, allow_write=False, allow_report=False): ...
+    def new(name="lis-mcp", *, toolset="full", allow_report=False): ...
+    def old(name="lis-mcp", *, allow_write=False, allow_report=False): ...
     args = SimpleNamespace(toolset="public", server_kwargs=None)
     assert R._server_kwargs(new, args) == {"toolset": "public"}
     assert R._server_kwargs(old, args) == {}

@@ -1,4 +1,4 @@
-# Deployment for the legumista MCP server: builds the image from this checkout and runs
+# Deployment for the Legume Information System (LIS) MCP server: builds the image from this checkout and runs
 # it as a long-lived HTTP endpoint.
 #
 #   cp .env.example .env     # then set a webhook secret (optional)
@@ -6,38 +6,38 @@
 #   docker compose logs -f
 #
 # The endpoint is http://127.0.0.1:8000/mcp — point an MCP client at it with:
-#   {"mcpServers": {"legumista": {"url": "http://127.0.0.1:8000/mcp"}}}
+#   {"mcpServers": {"lis": {"url": "http://127.0.0.1:8000/mcp"}}}
 #
 # Everything tunable lives in .env; this file is meant to be used unedited. See
 # .env.example for the full list.
 
-name: legumista
+name: lis-mcp
 
 services:
-  legumista:
+  lis-mcp:
     build:
       context: .
-    image: legumista:latest
-    container_name: legumista
+    image: lis-mcp:latest
+    container_name: lis-mcp
     restart: unless-stopped
 
-    # Appended to the image's ENTRYPOINT (`legumista mcp`). `--host 0.0.0.0` is required:
+    # Appended to the image's ENTRYPOINT (`lis-mcp`). `--host 0.0.0.0` is required:
     # bound to the default 127.0.0.1 the server would listen only on the container's own
     # loopback and be unreachable from the host. The published port below is what actually
     # controls exposure, and it defaults to the host's loopback.
     command: ["-t", "http", "--host", "0.0.0.0"]
 
     # Default binding is 127.0.0.1, so the server is reachable from this machine only.
-    # Set LEGUMISTA_BIND=0.0.0.0 in .env to expose it on the network — do that only behind
+    # Set LIS_MCP_BIND=0.0.0.0 in .env to expose it on the network — do that only behind
     # something that terminates TLS, since MCP traffic and the webhook secret are
-    # otherwise in the clear.
+    # otherwise in the clear. The old LEGUMISTA_BIND and LEGUMISTA_PORT names still work.
     ports:
-      - "${LEGUMISTA_BIND:-127.0.0.1}:${LEGUMISTA_PORT:-8000}:8000"
+      - "${LIS_MCP_BIND:-${LEGUMISTA_BIND:-127.0.0.1}}:${LIS_MCP_PORT:-${LEGUMISTA_PORT:-8000}}:8000"
 
     # Long form with `required: false` so `docker compose up` works before .env exists.
     # Using env_file rather than an `environment:` block is deliberate: an `environment:`
     # entry with an unset variable passes an EMPTY value into the container, which is not
-    # the same as absent — an empty LEGUMISTA_CONTACT_EMAIL would be sent to OpenAlex as
+    # the same as absent — an empty LIS_MCP_CONTACT_EMAIL would be sent to OpenAlex as
     # the mailto. Only what .env actually sets reaches the process.
     env_file:
       - path: .env
@@ -47,20 +47,20 @@ services:
     # unreachable still comes up serving the last good catalog instead of with the six
     # lis_* tools dark.
     volumes:
-      - catalog-cache:/var/cache/legumista
+      - catalog-cache:/var/cache/lis-mcp
       # To pin a specific catalog instead of using the published one, uncomment this and
-      # set LEGUMISTA_CATALOG_PATH=/etc/legumista/catalog.json in .env. Nothing is
+      # set LIS_MCP_CATALOG_PATH=/etc/lis-mcp/catalog.json in .env. Nothing is
       # fetched, polling is off, and the refresh webhook reports "pinned".
-      # - ./catalog.json:/etc/legumista/catalog.json:ro
+      # - ./catalog.json:/etc/lis-mcp/catalog.json:ro
       # For report_data_issue: the GitHub App's private key, read-only. Set
-      # LEGUMISTA_GITHUB_APP_KEY_FILE=/run/secrets/legumista-app.pem in .env.
-      # - ./legumista-app.pem:/run/secrets/legumista-app.pem:ro
+      # LIS_MCP_GITHUB_APP_KEY_FILE=/run/secrets/lis-mcp-app.pem in .env.
+      # - ./lis-mcp-app.pem:/run/secrets/lis-mcp-app.pem:ro
 
     # Everything else is read-only. The two writable paths are memory-backed and
     # size-capped, so no tool call can fill the host's disk: /tmp (the genomics workers'
     # captured output) and /work, the workspace. /work starts empty and is wiped on every
     # restart. Over HTTP the server serves the public toolset, which never writes, so /work
-    # stays empty unless LEGUMISTA_TOOLSET=full is set in .env.
+    # stays empty unless LIS_MCP_TOOLSET=full is set in .env.
     read_only: true
     tmpfs:
       - /tmp:size=512m,mode=1777
@@ -99,6 +99,6 @@ services:
 volumes:
   catalog-cache:
     # Named explicitly so it survives `docker compose down` and is addressable by hand
-    # (`docker volume inspect legumista-cache`). `docker compose down -v` still removes
+    # (`docker volume inspect lis-mcp-cache`). `docker compose down -v` still removes
     # it, which costs one re-download and nothing else.
-    name: legumista-cache
+    name: lis-mcp-cache

@@ -9,8 +9,8 @@ import json
 
 import pytest
 
-from legumista import request_log as R
-from legumista import mcp_server as M
+from lis_mcp import request_log as R
+from lis_mcp import mcp_server as M
 
 INIT = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -140,7 +140,7 @@ def served(monkeypatch):
 
     monkeypatch.setattr(fastmcp.settings, "http_session_idle_timeout",
                         fastmcp.settings.http_session_idle_timeout)    # restored after
-    monkeypatch.delenv("LEGUMISTA_SESSION_IDLE_TIMEOUT", raising=False)
+    monkeypatch.delenv("LIS_MCP_SESSION_IDLE_TIMEOUT", raising=False)
     server = FastMCP("t")
 
     @server.tool
@@ -226,14 +226,14 @@ def test_initialize_opens_a_session_that_keeps_the_7_day_timeout(served):
 ])
 def test_the_idle_timeout_comes_from_the_environment(monkeypatch, value, expected):
     if value is None:
-        monkeypatch.delenv("LEGUMISTA_SESSION_IDLE_TIMEOUT", raising=False)
+        monkeypatch.delenv("LIS_MCP_SESSION_IDLE_TIMEOUT", raising=False)
     else:
-        monkeypatch.setenv("LEGUMISTA_SESSION_IDLE_TIMEOUT", value)
+        monkeypatch.setenv("LIS_MCP_SESSION_IDLE_TIMEOUT", value)
     assert M.session_idle_timeout() == expected
 
 
 @pytest.mark.parametrize("value", ["soon", "-5"])
 def test_a_bad_idle_timeout_stops_the_server(monkeypatch, value):
-    monkeypatch.setenv("LEGUMISTA_SESSION_IDLE_TIMEOUT", value)
+    monkeypatch.setenv("LIS_MCP_SESSION_IDLE_TIMEOUT", value)
     with pytest.raises(SystemExit):
         M.session_idle_timeout()

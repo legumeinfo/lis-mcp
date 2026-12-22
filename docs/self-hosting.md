@@ -6,38 +6,83 @@ the [README](../README.md)). Run your own if you want to:
 - read BAM, VCF or other files on your own disk;
 - allow write operations, such as `samtools sort` or `tabix_index`;
 - use a particular catalog, or work offline;
-- offer Legumista to a group on your own network;
-- work on Legumista itself.
+- offer the MCP server to a group on your own network;
+- work on the MCP server itself.
 
 ## Requirements
 
-- **Python 3.11 or later.** `pip install legumista` installs the server and every tool.
-- **Outbound HTTPS.** The server downloads the catalog when it starts and caches it, so
-  later restarts can use the cached copy.
-- **DSCensor**, the catalog reader. It is not yet on PyPI. Check out the
-  `legumista-interop` branch of `legumeinfo/microservices` and set
-  `LEGUMISTA_DSCENSOR_PATH` to its `dscensor/` directory. The container image includes
-  it.
-- **NCBI's `datasets` and EDirect** on `PATH`, for `ncbi_datasets` and `ncbi_entrez`.
-  They are optional: each tool is served only where its programs are found. An `NCBI_API_KEY`
-  raises the Entrez rate limit from 3 to 10 requests a second. The container image
-  includes both.
+- **Docker**, with Compose for the long-running service. The image is built from a
+  checkout of this repository and includes everything the server needs: DSCensor, the
+  catalog reader, and NCBI's `datasets` and EDirect programs for `ncbi_datasets` and
+  `ncbi_entrez`. The package itself is not published to PyPI.
+- **Outbound HTTPS.** The server downloads the catalog when it starts and keeps it in a
+  cache, so later restarts can use the cached copy.
 
-Without the catalog or DSCensor, the `lis_*` tools say that the catalog is
-unavailable and name the URL they tried. The other tools still work, and `verify_ids`
-marks collection IDs as unchecked.
+Optionally, an `NCBI_API_KEY` raises the Entrez rate limit from 3 to 10 requests a
+second.
 
-## Run it on your computer
+Without the catalog, the `lis_*` tools say that the catalog is unavailable and name the
+URL they tried. The other tools still work, and `verify_ids` marks collection IDs as
+unchecked.
 
-`uvx`, from [uv](https://docs.astral.sh/uv/), runs Legumista without a separate install
-step. Most clients that start local servers accept this entry:
+## Build the image
+
+```bash
+git clone https://github.com/legumeinfo/legumista
+cd legumista
+docker build -t lis-mcp .
+```
+
+The image does not include the catalog, so rebuild it only when the code changes.
+
+## Run it as a service
+
+`compose.yaml` builds the image and runs the server over HTTP at
+`http://127.0.0.1:8000/mcp`. This is the recommended way to run your own server, whether
+for yourself or for a group:
+
+```bash
+cp .env.example .env            # optional: an empty .env works
+docker compose up -d --build
+docker compose logs -f
+docker compose down
+```
+
+Then point your client at the URL:
+
+```bash
+claude mcp add --transport http --scope user lis http://127.0.0.1:8000/mcp
+codex mcp add lis --url http://127.0.0.1:8000/mcp
+```
+
+Over HTTP the server serves the read-only `public` toolset by default (see
+[Toolsets](#toolsets)). The catalog is kept in a named volume, `lis-mcp-cache`, so a
+restart during a GitHub outage still serves the last good catalog.
+
+The container runs as an unprivileged user, on a read-only root filesystem, with every
+Linux capability dropped. It can write only to the catalog volume and to two small
+in-memory mounts: `/tmp` and the workspace `/work`, which is emptied on restart.
+
+By default the port is open to this machine only. To serve other machines, set
+`LIS_MCP_BIND=0.0.0.0` in `.env`, and put the server behind a proxy that handles
+TLS; otherwise traffic, including the webhook secret, travels unencrypted.
+
+## Run it for one client, with your own files
+
+To read BAM, VCF or other files on your own disk, have the client start the container
+itself over stdio, with your data directory mounted as the workspace `/work`. Over stdio
+the server serves the `full` toolset, which can also write. Most clients that start
+local servers accept this entry:
 
 ```json
 {
   "mcpServers": {
-    "legumista": {
-      "command": "uvx",
-      "args": ["legumista", "mcp", "-C", "/path/to/your/data"]
+    "lis": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i",
+               "-v", "/path/to/your/data:/work",
+               "-v", "lis-mcp-cache:/var/cache/lis-mcp",
+               "lis-mcp"]
     }
   }
 }
@@ -47,24 +92,32 @@ Claude Desktop reads it from `claude_desktop_config.json` (**Settings → Develo
 Edit Config**). In Claude Code and Codex, run one of these:
 
 ```bash
-claude mcp add --scope user legumista -- uvx legumista mcp -C /path/to/your/data
-codex mcp add legumista -- uvx legumista mcp -C /path/to/your/data
+claude mcp add --scope user lis -- docker run --rm -i -v /path/to/your/data:/work -v lis-mcp-cache:/var/cache/lis-mcp lis-mcp
+codex mcp add lis -- docker run --rm -i -v /path/to/your/data:/work -v lis-mcp-cache:/var/cache/lis-mcp lis-mcp
 ```
 
-Tools that take a local file can open files only inside the directory that `-C` names.
-Without `-C`, that directory is wherever the client starts the server, and a desktop
-client may start it somewhere unexpected. If a desktop client cannot find `uvx`, give
-its full path, which `which uvx` prints.
+`-i` keeps the container's input open; without it the server exits at once. Tools that
+take a local file can open files only inside `/work`, so name files by their path there
+(`/work/reads.bam`, or just `reads.bam`). The container runs as user ID 10001, so the
+directory and its files must be readable by that user. Append `:ro` to the data mount to
+keep the tools from changing it; for the `full` toolset to write into it, the directory
+must also be writable by that user.
 
 ### Command-line options
 
+Arguments after the image name go to the server (with Compose, to `command:` in
+`compose.yaml`):
+
 ```bash
-legumista mcp                        # stdio, for a client to start: full toolset
-legumista mcp -t http --port 8000    # an HTTP server at http://127.0.0.1:8000/mcp: public toolset
-legumista mcp -t http --toolset full # an HTTP server with every tool
-legumista mcp -C /data               # confine local file arguments to /data
-legumista mcp --allow-report         # full toolset: offer report_data_issue (needs a GitHub App)
+docker run --rm -i lis-mcp                                      # stdio: full toolset
+docker run --rm -p 127.0.0.1:8000:8000 lis-mcp -t http --host 0.0.0.0   # HTTP: public toolset
+docker run --rm -p 127.0.0.1:8000:8000 lis-mcp -t http --host 0.0.0.0 --toolset full
+docker run --rm -i lis-mcp --allow-report                       # offer report_data_issue (needs a GitHub App)
 ```
+
+The HTTP form needs `--host 0.0.0.0`. Otherwise the server listens only inside the
+container, where the host cannot reach it. `-C DIR` confines local file arguments to
+another directory than `/work`.
 
 ### Toolsets
 
@@ -77,7 +130,7 @@ The server serves one of two toolsets:
   join this toolset first, and `report_data_issue` is served only here. It is the
   default over stdio, where the client that starts the server is the only one using it.
 
-`--toolset` or `LEGUMISTA_TOOLSET` chooses one. The toolset alone decides whether tools
+`--toolset` or `LIS_MCP_TOOLSET` chooses one. The toolset alone decides whether tools
 can write; there is no separate write flag. Over HTTP, the full toolset logs a warning
 that every client shares one workspace: anyone who can reach the server can read or
 replace the others' files.
@@ -85,41 +138,6 @@ replace the others' files.
 The instructions the server sends name only the tools it serves. Where a tool is not
 served, such as an NCBI tool on a server without NCBI's programs, they tell the model
 what to carry to the client's other connectors instead.
-
-## Run it as a service
-
-`compose.yaml` builds an image from this checkout and runs the server over HTTP at
-`http://127.0.0.1:8000/mcp`:
-
-```bash
-cp .env.example .env            # optional: an empty .env works
-docker compose up -d --build
-docker compose logs -f
-docker compose down
-```
-
-The image includes DSCensor and NCBI's command-line tools. It does not include the
-catalog, which the server downloads when it starts and keeps in a named volume. You
-therefore rebuild the image only when the code changes.
-
-The container runs as an unprivileged user, on a read-only root filesystem, with every
-Linux capability dropped. It can write only to the catalog volume and to two small
-in-memory mounts: `/tmp` and the workspace `/work`, which is emptied on restart.
-
-By default the port is open to this machine only. To serve other machines, set
-`LEGUMISTA_BIND=0.0.0.0` in `.env`, and put the server behind a proxy that handles
-TLS; otherwise traffic, including the webhook secret, travels unencrypted.
-
-To run the image without Compose:
-
-```bash
-docker build -t legumista .
-docker run --rm -i legumista                                   # stdio
-docker run --rm -d -p 127.0.0.1:8000:8000 legumista -t http --host 0.0.0.0
-```
-
-The HTTP form needs `--host 0.0.0.0`. Otherwise the server listens only inside the
-container, where the host cannot reach it.
 
 ## Write operations and file access
 
@@ -146,7 +164,7 @@ write can replace existing data (`destructiveHint`), and whether it reaches serv
 outside LIS (`openWorldHint`). In the public toolset no tool can write files, so clients
 have nothing to ask the user about.
 
-`LEGUMISTA_DEPLOYMENT=public` changes one thing: `report_data_issue` files a report only
+`LIS_MCP_DEPLOYMENT=public` changes one thing: `report_data_issue` files a report only
 after the user confirms in the client's own dialog, never on the agent's word after a
 preview. Set it on a shared server.
 
@@ -160,15 +178,16 @@ running server picks up a new catalog in three ways.
 1. **At startup.** The server asks for the catalog, sending the `ETag` and
    `Last-Modified` values it last saw. If the catalog has not changed, the reply is a
    `304` and nothing is downloaded.
-2. **On a timer.** The same check runs every 24 hours. `LEGUMISTA_CATALOG_POLL` sets the
+2. **On a timer.** The same check runs every 24 hours. `LIS_MCP_CATALOG_POLL` sets the
    interval in seconds; `0` turns the check off.
 3. **When a catalog is published.** A webhook can tell the server to fetch the new
    catalog at once.
 
-To turn on the webhook, start the server with a secret:
+To turn on the webhook, give the server a secret. With Compose, put it in `.env`:
 
 ```bash
-LEGUMISTA_WEBHOOK_SECRET=$(openssl rand -hex 32) legumista mcp -t http --host 0.0.0.0
+echo "LIS_MCP_WEBHOOK_SECRET=$(openssl rand -hex 32)" >> .env
+docker compose up -d
 ```
 
 This adds the route `POST /catalog/refresh`. Without a secret, the route does not exist.
@@ -184,7 +203,7 @@ To send the request yourself, for example from a CI system other than GitHub:
 
 ```bash
 BODY='{"action":"published"}'
-SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$LEGUMISTA_WEBHOOK_SECRET" | awk '{print $2}')
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$LIS_MCP_WEBHOOK_SECRET" | awk '{print $2}')
 curl -fsS -X POST http://127.0.0.1:8000/catalog/refresh \
   -H "X-Hub-Signature-256: sha256=$SIG" \
   -H 'Content-Type: application/json' \
@@ -208,17 +227,17 @@ collection changes it.
 
 ### Using a fixed catalog
 
-Set `LEGUMISTA_CATALOG_PATH` to a local `catalog.json` to use it as it is. The server
+Set `LIS_MCP_CATALOG_PATH` to a local `catalog.json` to use it as it is. The server
 then downloads nothing and does not poll, and the webhook replies `pinned`. Use this to
 work offline or to repeat an analysis on the same data.
 
 ```bash
-docker run --rm -i -v /path/to/catalog.json:/etc/legumista/catalog.json:ro \
-    -e LEGUMISTA_CATALOG_PATH=/etc/legumista/catalog.json legumista
+docker run --rm -i -v /path/to/catalog.json:/etc/lis-mcp/catalog.json:ro \
+    -e LIS_MCP_CATALOG_PATH=/etc/lis-mcp/catalog.json lis-mcp
 ```
 
 With Compose, uncomment the `./catalog.json` mount in `compose.yaml` and set
-`LEGUMISTA_CATALOG_PATH=/etc/legumista/catalog.json` in `.env`.
+`LIS_MCP_CATALOG_PATH=/etc/lis-mcp/catalog.json` in `.env`.
 
 The server never picks up a `catalog.json` from its working directory on its own. That
 directory is often the workspace the tools can write to, and a file a tool wrote there
@@ -247,7 +266,7 @@ The line gives:
 
 Clients on protocol version 2025-11-25 or earlier hold a session. The server drops a
 session after 7 days without activity, and the client then opens a new one.
-`LEGUMISTA_SESSION_IDLE_TIMEOUT` sets the limit in seconds; `none` keeps sessions until
+`LIS_MCP_SESSION_IDLE_TIMEOUT` sets the limit in seconds; `none` keeps sessions until
 the client closes them or the server restarts. Clients on protocol version 2026-07-28
 hold no session.
 
@@ -259,65 +278,69 @@ change while it runs. Set `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true` to offer th
 All settings are environment variables. With Compose, put them in `.env`, which git
 ignores because it holds the webhook secret. `.env.example` describes each one.
 
+The server was called Legumista until 2026-12. Settings with the old `LEGUMISTA_` prefix
+still work when the `LIS_MCP_` name is unset, and the server logs a reminder to rename
+them at startup.
+
 ### Catalog
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_CATALOG_URL` | the latest datastore-metadata release | Where to download the catalog. |
-| `LEGUMISTA_CATALOG_PATH` | unset | Use this local `catalog.json`. Nothing is downloaded, and polling is off. |
-| `LEGUMISTA_CACHE_DIR` | `~/.cache/legumista` (`/var/cache/legumista` in the image) | Where the downloaded catalog is kept. |
-| `LEGUMISTA_CATALOG_POLL` | `86400` | Seconds between checks for a new catalog. `0` turns checks off. |
-| `LEGUMISTA_WEBHOOK_SECRET` | unset | Turns on `POST /catalog/refresh`. |
-| `LEGUMISTA_DSCENSOR_PATH` | unset | Where to find DSCensor. |
+| `LIS_MCP_CATALOG_URL` | the latest datastore-metadata release | Where to download the catalog. |
+| `LIS_MCP_CATALOG_PATH` | unset | Use this local `catalog.json`. Nothing is downloaded, and polling is off. |
+| `LIS_MCP_CACHE_DIR` | `/var/cache/lis-mcp` in the image (`~/.cache/lis-mcp` outside it) | Where the downloaded catalog is kept. |
+| `LIS_MCP_CATALOG_POLL` | `86400` | Seconds between checks for a new catalog. `0` turns checks off. |
+| `LIS_MCP_WEBHOOK_SECRET` | unset | Turns on `POST /catalog/refresh`. |
+| `LIS_MCP_DSCENSOR_PATH` | set in the image | Where to find DSCensor. Needed only outside the image, for development. |
 
 ### Server
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_HOME` | the launch directory | The only directory local file arguments may name. Same as `-C`. |
-| `LEGUMISTA_TOOLSET` | `public` over HTTP, `full` over stdio | Which tools to serve. See [Toolsets](#toolsets). `--toolset` overrides it. |
-| `LEGUMISTA_DEPLOYMENT` | `local` | `public` makes `report_data_issue` file only after the user confirms in the client's dialog. See [Write operations](#write-operations-and-file-access). |
-| `LEGUMISTA_SESSION_IDLE_TIMEOUT` | `604800` (7 days) | Seconds before an idle session is dropped. `none` keeps sessions. |
-| `LEGUMISTA_BIND`, `LEGUMISTA_PORT` | `127.0.0.1`, `8000` | Compose only: the host address and port to publish on. |
+| `LIS_MCP_HOME` | `/work` in the image | The only directory local file arguments may name. Same as `-C`. |
+| `LIS_MCP_TOOLSET` | `public` over HTTP, `full` over stdio | Which tools to serve. See [Toolsets](#toolsets). `--toolset` overrides it. |
+| `LIS_MCP_DEPLOYMENT` | `local` | `public` makes `report_data_issue` file only after the user confirms in the client's dialog. See [Write operations](#write-operations-and-file-access). |
+| `LIS_MCP_SESSION_IDLE_TIMEOUT` | `604800` (7 days) | Seconds before an idle session is dropped. `none` keeps sessions. |
+| `LIS_MCP_BIND`, `LIS_MCP_PORT` | `127.0.0.1`, `8000` | Compose only: the host address and port to publish on. |
 
 ### Outside services
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_CONTACT_EMAIL` | `you@example.org` | The address sent to OpenAlex, Crossref and Unpaywall, which give identified callers better rate limits, and to NCBI as EDirect's contact address (without it EDirect would send `<username>@<hostname>`). Set it on any shared server: `verify_ids` and retraction checks query Crossref once per DOI. |
+| `LIS_MCP_CONTACT_EMAIL` | `you@example.org` | The address sent to OpenAlex, Crossref and Unpaywall, which give identified callers better rate limits, and to NCBI as EDirect's contact address (without it EDirect would send `<username>@<hostname>`). Set it on any shared server: `verify_ids` and retraction checks query Crossref once per DOI. |
 | `NCBI_API_KEY` | unset | Raises the Entrez rate limit. |
 
 ### Genomics tools
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_PYSAM_ALLOWED_URLS` | unset (any public host) | Comma-separated `scheme://host[/path]` prefixes the genomics tools may open, matched by host. |
-| `LEGUMISTA_PYSAM_TIMEOUT` | `300` | Seconds before a `samtools` or `bcftools` call is stopped. |
-| `LEGUMISTA_PYSAM_WORKERS` | `4` | How many `samtools` and `bcftools` calls may run at once. |
-| `LEGUMISTA_PYSAM_MAX_FILE_BYTES` | 4 GiB | The largest file one write may produce. `0` removes the limit. Reads are limited to 64 MiB. |
-| `LEGUMISTA_INDEX_TTL` | `3600` | Seconds a downloaded remote index (`.tbi`, `.bai`, `.csi`) is reused before it is fetched again. |
-| `LEGUMISTA_EGRESS_PORTS` | `80,443` | Ports the genomics tools may connect to. |
-| `LEGUMISTA_EGRESS_MAX_SEND_BYTES` | `65536` | The most a genomics connection may send. A read sends about 1 KB. |
-| `LEGUMISTA_EGRESS_IDLE_SECONDS`, `LEGUMISTA_EGRESS_MAX_SECONDS` | `60`, `900` | When a genomics connection is closed: after this long idle, and after this long in total. |
+| `LIS_MCP_PYSAM_ALLOWED_URLS` | unset (any public host) | Comma-separated `scheme://host[/path]` prefixes the genomics tools may open, matched by host. |
+| `LIS_MCP_PYSAM_TIMEOUT` | `300` | Seconds before a `samtools` or `bcftools` call is stopped. |
+| `LIS_MCP_PYSAM_WORKERS` | `4` | How many `samtools` and `bcftools` calls may run at once. |
+| `LIS_MCP_PYSAM_MAX_FILE_BYTES` | 4 GiB | The largest file one write may produce. `0` removes the limit. Reads are limited to 64 MiB. |
+| `LIS_MCP_INDEX_TTL` | `3600` | Seconds a downloaded remote index (`.tbi`, `.bai`, `.csi`) is reused before it is fetched again. |
+| `LIS_MCP_EGRESS_PORTS` | `80,443` | Ports the genomics tools may connect to. |
+| `LIS_MCP_EGRESS_MAX_SEND_BYTES` | `65536` | The most a genomics connection may send. A read sends about 1 KB. |
+| `LIS_MCP_EGRESS_IDLE_SECONDS`, `LIS_MCP_EGRESS_MAX_SECONDS` | `60`, `900` | When a genomics connection is closed: after this long idle, and after this long in total. |
 
 ### InterMine tools
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_MINE_FETCH_MAX` | `300000` | The most rows fetched from one mine for one query. A reply that reaches the limit says so. |
-| `LEGUMISTA_MINE_SEARCH_MAX` | `30000` | The most keyword-search results `mine_search` fetches from one mine, per organism. |
-| `LEGUMISTA_MINE_FETCH_CHUNK`, `LEGUMISTA_MINE_FETCH_WORKERS` | `10000`, `6` | Rows per request to a mine, and requests run at once per mine. |
-| `LEGUMISTA_MINE_TIME_BUDGET` | `45` | Seconds a call waits for a large fetch before it replies that the fetch is still running. The fetch continues, and the same call collects the result later. |
-| `LEGUMISTA_MINE_CACHE_ROWS` | `500000` | How many rows of merged results are kept for paging. |
+| `LIS_MCP_MINE_FETCH_MAX` | `300000` | The most rows fetched from one mine for one query. A reply that reaches the limit says so. |
+| `LIS_MCP_MINE_SEARCH_MAX` | `30000` | The most keyword-search results `mine_search` fetches from one mine, per organism. |
+| `LIS_MCP_MINE_FETCH_CHUNK`, `LIS_MCP_MINE_FETCH_WORKERS` | `10000`, `6` | Rows per request to a mine, and requests run at once per mine. |
+| `LIS_MCP_MINE_TIME_BUDGET` | `45` | Seconds a call waits for a large fetch before it replies that the fetch is still running. The fetch continues, and the same call collects the result later. |
+| `LIS_MCP_MINE_CACHE_ROWS` | `500000` | How many rows of merged results are kept for paging. |
 
 ### Browser links
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_JBROWSE_INSTANCE` | `all-genera` | The JBrowse instance `jbrowse_link` prefers when several have the assembly. |
-| `LEGUMISTA_JBROWSE_URL` | LIS all-genera | The instance `jbrowse_link` uses when the catalog does not record which instances have an assembly. |
-| `LEGUMISTA_GCV_URL` | `https://gcv2.legumeinfo.org/` | The Genome Context Viewer `gcv_link` opens when the catalog names none. |
-| `LEGUMISTA_GCV_SOURCE` | `lis` | The GCV source `gcv_link` uses when the catalog does not record which sources have an annotation. |
+| `LIS_MCP_JBROWSE_INSTANCE` | `all-genera` | The JBrowse instance `jbrowse_link` prefers when several have the assembly. |
+| `LIS_MCP_JBROWSE_URL` | LIS all-genera | The instance `jbrowse_link` uses when the catalog does not record which instances have an assembly. |
+| `LIS_MCP_GCV_URL` | `https://gcv2.legumeinfo.org/` | The Genome Context Viewer `gcv_link` opens when the catalog names none. |
+| `LIS_MCP_GCV_SOURCE` | `lis` | The GCV source `gcv_link` uses when the catalog does not record which sources have an annotation. |
 
 ### Issue reports
 
@@ -328,20 +351,27 @@ the reports.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LEGUMISTA_GITHUB_APP_ID` | unset | The App's ID. |
-| `LEGUMISTA_GITHUB_APP_KEY_FILE` | unset | Path to the App's private key (PEM). Mount it read-only. The key never leaves the server. |
-| `LEGUMISTA_GITHUB_APP_INSTALLATION_ID` | looked up | The App's installation ID. |
-| `LEGUMISTA_REPORT_REPOS` | the development fork | Where reports go, as `service=owner/repo#label` pairs. |
-| `LEGUMISTA_METADATA_REPO` | `matthewwiese/datastore-metadata` | The repository whose READMEs are read again, at the catalog's commit, to check a report. |
-| `LEGUMISTA_REPORT_DAILY_LIMIT` | `20` | The most issues one server may file in a day. |
+| `LIS_MCP_GITHUB_APP_ID` | unset | The App's ID. |
+| `LIS_MCP_GITHUB_APP_KEY_FILE` | unset | Path to the App's private key (PEM). Mount it read-only. The key never leaves the server. |
+| `LIS_MCP_GITHUB_APP_INSTALLATION_ID` | looked up | The App's installation ID. |
+| `LIS_MCP_REPORT_REPOS` | the development fork | Where reports go, as `service=owner/repo#label` pairs. |
+| `LIS_MCP_METADATA_REPO` | `matthewwiese/datastore-metadata` | The repository whose READMEs are read again, at the catalog's commit, to check a report. |
+| `LIS_MCP_REPORT_DAILY_LIMIT` | `20` | The most issues one server may file in a day. |
 
 ## Development
+
+Work on the server itself needs Python 3.11 or later, outside Docker:
 
 ```bash
 pip install -e . pytest
 scripts/fetch-dscensor.sh     # DSCensor, which the catalog-backed tests need
 python -m pytest -q
 ```
+
+`lis-mcp` then runs the server from the checkout. DSCensor is not on PyPI: the script
+clones the `legumista-interop` branch of `legumeinfo/microservices` into `_deps/`, and
+`LIS_MCP_DSCENSOR_PATH` points the server at its `dscensor/` directory. NCBI's programs
+must be on `PATH` for the NCBI tools to be served.
 
 The tests run offline and fail if one tries to use the network.
 [`AGENTS.md`](../AGENTS.md) explains how the code is organised and the rules it follows.
@@ -351,19 +381,37 @@ when a tool fails, unless it passes `raise_on_error=False`.
 
 ### Publishing a release
 
-The [MCP Registry](https://registry.modelcontextprotocol.io) lists Legumista from
-[`server.json`](../server.json), under the name `io.github.legumeinfo/legumista`. The
-registry stores that file, not the code. It confirms that we own the name by finding the
-`mcp-name:` comment at the top of `README.md`, which PyPI shows as the package
-description.
+The [MCP Registry](https://registry.modelcontextprotocol.io) lists the hosted server,
+`https://mcp.legumeinfo.org`, from [`server.json`](../server.json), under the name
+`org.legumeinfo/mcp`. The registry stores that file, not the code, and the package is
+not published to PyPI. The registry is still a preview, so its rules may change; see its
+[authentication guide](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/authentication.mdx).
+
+Publishing under `org.legumeinfo` is proved with a DNS TXT record on `legumeinfo.org`,
+made once from a signing key (OpenSSL 3 or later):
 
 ```bash
-uv build && uv publish          # 1. upload the package to PyPI
-mcp-publisher login github      # 2. prove ownership of io.github.legumeinfo
-mcp-publisher publish           # 3. send server.json to the registry
+# Once: make the key pair and print the TXT record. Keep key.pem secret and outside
+# the checkout; anyone holding it can publish under org.legumeinfo.
+openssl genpkey -algorithm Ed25519 -out key.pem
+PUBLIC_KEY="$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64)"
+echo "legumeinfo.org. IN TXT \"v=MCPv1; k=ed25519; p=${PUBLIC_KEY}\""
 ```
 
-Keep the `version` in `server.json` the same as in `pyproject.toml`;
-`tests/test_distribution.py` checks this. The `Dockerfile` carries the
+Add that record at the apex, `legumeinfo.org` itself, not at a name such as
+`_mcp-registry.legumeinfo.org`, where the registry does not look. When you change keys,
+remove the old record, or the registry may try it first and fail.
+
+Then, for each release:
+
+```bash
+MCP_PRIVATE_KEY="$(openssl pkey -in key.pem -noout -text | sed -n '/priv:/,/pub:/p' | sed '1d;$d' | tr -d ' :\n')" \
+  mcp-publisher login dns --domain legumeinfo.org
+mcp-publisher publish           # send server.json to the registry
+```
+
+Each version can be published only once, so bump `version` in `server.json` and
+`pyproject.toml` together before publishing; `tests/test_distribution.py` checks that
+they match. The `Dockerfile` carries the
 `io.modelcontextprotocol.server.name` label, which the registry uses to verify a
 container image.

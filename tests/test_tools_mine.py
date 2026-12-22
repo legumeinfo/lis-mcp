@@ -11,8 +11,8 @@ import urllib.parse
 
 import pytest
 
-from legumista import tools_catalog as C
-from legumista import tools_mine as M
+from lis_mcp import tools_catalog as C
+from lis_mcp import tools_mine as M
 
 # Same source-checkout override the module honours at runtime, so the catalog-backed tests
 # run against a dscensor working tree without installing it (and its server-only deps).
@@ -26,7 +26,7 @@ def clean():
 
     Prevents two cross-test leaks that would make results depend on test order: a cached
     response answering the next test's identical query without touching the fake mine,
-    and an operator's LEGUMISTA_CATALOG_PATH silently steering mine routing and symbol
+    and an operator's LIS_MCP_CATALOG_PATH silently steering mine routing and symbol
     lookup."""
     saved = C.CATALOG_PATH
     C.CATALOG_PATH = ""
@@ -44,7 +44,7 @@ def catalog(tmp_path, clean):
     gwas collection — enough to pin the wiring without depending on store contents."""
     pytest.importorskip(
         "dscensor.catalog",
-        reason="dscensor is optional: set LEGUMISTA_DSCENSOR_PATH to a source checkout")
+        reason="dscensor is optional: set LIS_MCP_DSCENSOR_PATH to a source checkout")
     document = {
         "schema": 1,
         "built_at": "2026-09-08T12:00:00Z",
@@ -377,7 +377,7 @@ def test_tools_are_read_only_and_well_formed():
 
 
 def test_tools_are_registered_on_the_mcp_server():
-    from legumista.mcp_server import _HANDLERS, build_server
+    from lis_mcp.mcp_server import _HANDLERS, build_server
     build_server()
     assert {"mine_gene", "mine_trait"} <= set(_HANDLERS)
 

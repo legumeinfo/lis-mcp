@@ -23,13 +23,13 @@ import pytest
 
 pysam = pytest.importorskip("pysam")
 
-from legumista import config  # noqa: E402
-from legumista import genes as G  # noqa: E402
-from legumista import tools_browser as B  # noqa: E402
-from legumista import tools_catalog as C  # noqa: E402
-from legumista import tools_extract as X  # noqa: E402
-from legumista import tools_lis as L  # noqa: E402
-from legumista.results import coerce  # noqa: E402
+from lis_mcp import config  # noqa: E402
+from lis_mcp import genes as G  # noqa: E402
+from lis_mcp import tools_browser as B  # noqa: E402
+from lis_mcp import tools_catalog as C  # noqa: E402
+from lis_mcp import tools_extract as X  # noqa: E402
+from lis_mcp import tools_lis as L  # noqa: E402
+from lis_mcp.results import coerce  # noqa: E402
 
 if C.DSCENSOR_PATH and C.DSCENSOR_PATH not in sys.path:
     sys.path.insert(0, C.DSCENSOR_PATH)
@@ -376,7 +376,7 @@ def _with_accession(world, monkeypatch, fail=""):
     real = L._fetch_gz_text
     monkeypatch.setattr(L, "_fetch_gz_text", lambda url, limit=None: (
         (BEDZ, None) if url.endswith(f"{PZ}.8VV3.gene_models_main.bed.gz") else real(url, limit)))
-    from legumista import tools_mine as M
+    from lis_mcp import tools_mine as M
     asked = []
 
     def groups(ids, families=True, pangenes=True):
@@ -417,7 +417,7 @@ def test_a_failed_pangene_lookup_is_not_checked_not_absent(world, monkeypatch):
 
 
 def test_without_pangene_sets_no_mine_is_asked(world, monkeypatch):
-    from legumista import tools_mine as M
+    from lis_mcp import tools_mine as M
     monkeypatch.setattr(M, "gene_groups", lambda *a, **k: pytest.fail("asked the mine"))
     G.resolve({"ids": [Bg, A], "translate_to": "Wm82.gnm2.ann1.RVB6"})
 
@@ -485,7 +485,7 @@ def test_esummary_asks_ncbi_politely(monkeypatch):
         "result": {"uids": ["7"], "7": {"name": "x"}}})
     assert G._esummary("gene", ["7", "8"]) == {"7": {"name": "x"}}
     q = urllib.parse.parse_qs(urllib.parse.urlparse(urls[0]).query)
-    assert q["db"] == ["gene"] and q["id"] == ["7,8"] and q["tool"] == ["legumista"]
+    assert q["db"] == ["gene"] and q["id"] == ["7,8"] and q["tool"] == ["lis-mcp"]
 
 
 def test_translate_across_species_is_one_to_many_through_families(world):
@@ -922,7 +922,7 @@ def test_the_viewer_is_the_one_the_catalog_names_for_the_source(gcv_placed):
     out = gcv(genes=sel)
     assert _links(out.text) == [f"https://gcv-staging.example.org/gene;glycine={A}"]
     assert "GCV (https://gcv-staging.example.org/), source glycine" in out.text
-    # a URL that is not a plain https viewer is ignored for LEGUMISTA_GCV_URL
+    # a URL that is not a plain https viewer is ignored for LIS_MCP_GCV_URL
     assert _links(gcv(genes=sel, source="lis").text) == [f"{GCV}gene;lis={A}"]
 
 
@@ -1049,7 +1049,7 @@ def test_a_gene_is_placed_on_its_strains_other_annotations(world):
     """mine_gene_symbol finds a gene on one annotation (a synonym on gnm2, say); the same
     gene on the strain's other annotations is reported, by lis_gene's own translation,
     so 'found on gnm2' is never read as 'absent from gnm4'."""
-    from legumista import tools_mine as M
+    from lis_mcp import tools_mine as M
     found, notes = M._other_annotations("glyma.Wm82.gnm2.ann1.Glyma.12G040000")
     assert (("Wm82.gnm4.ann1.T8TQ", f"{P4}.Glyma.12G040000", "same gene name") in found)
     assert not any(ann.startswith("Wm82.gnm2.") for ann, _h, _r in found)

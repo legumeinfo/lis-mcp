@@ -1,4 +1,4 @@
-"""The Claude and OpenAI plugin manifests in plugins/legumista describe one plugin. They
+"""The Claude and OpenAI plugin manifests in plugins/lis describe one plugin. They
 must agree on what users see and on the server they connect to, and both marketplaces
 must point at the same folder."""
 import importlib.util
@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN = ROOT / "plugins" / "legumista"
+PLUGIN = ROOT / "plugins" / "lis"
 SERVER_URL = "https://mcp.legumeinfo.org"
 
 
@@ -29,27 +29,27 @@ def test_the_two_manifests_agree():
 def test_the_builder_reports_a_disagreement(tmp_path):
     (tmp_path / ".claude-plugin").mkdir()
     (tmp_path / "plugin.json").write_text(json.dumps(
-        {"name": "legumista", "version": "0.2.0", "description": "x"}))
+        {"name": "lis", "version": "0.2.0", "description": "x"}))
     (tmp_path / ".claude-plugin" / "plugin.json").write_text(json.dumps(
-        {"name": "legumista", "version": "0.1.0", "description": "x"}))
+        {"name": "lis", "version": "0.1.0", "description": "x"}))
     assert [m.split(":")[0] for m in _builder().check_manifests_agree(tmp_path)] == ["version"]
 
 
 def test_both_server_configs_point_at_the_public_server():
     claude = _json(PLUGIN / ".mcp.json")["mcpServers"]
     openai = _json(PLUGIN / "mcp.json")["mcpServers"]
-    assert claude == {"legumista": {"type": "http", "url": SERVER_URL}}
-    assert openai == {"legumista": {"type": "streamable-http", "url": SERVER_URL}}
+    assert claude == {"lis": {"type": "http", "url": SERVER_URL}}
+    assert openai == {"lis": {"type": "streamable-http", "url": SERVER_URL}}
 
 
 def test_both_marketplaces_list_the_same_plugin_folder():
     claude = _json(ROOT / ".claude-plugin" / "marketplace.json")
     openai = _json(ROOT / ".agents" / "plugins" / "marketplace.json")
-    assert claude["name"] == openai["name"] == "legumeinfo"
+    assert claude["name"] == openai["name"] == "ncgr"
     [c] = claude["plugins"]
     [o] = openai["plugins"]
     assert c["name"] == o["name"] == _json(PLUGIN / "plugin.json")["name"]
-    assert c["source"] == o["source"]["path"] == "./plugins/legumista"
+    assert c["source"] == o["source"]["path"] == "./plugins/lis"
 
 
 def test_the_openai_listing_fits_the_portals_limits():
@@ -67,6 +67,6 @@ def test_the_openai_listing_fits_the_portals_limits():
 
 def test_the_dev_config_at_the_root_is_untouched():
     """The root .mcp.json runs the local server for development; the plugin's own
-    configs live in plugins/legumista."""
+    configs live in plugins/lis."""
     assert _json(ROOT / ".mcp.json")["mcpServers"] == {
-        "legumista-dev": {"command": "legumista", "args": ["mcp"]}}
+        "lis-mcp-dev": {"command": "lis-mcp"}}

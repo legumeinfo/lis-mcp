@@ -1,6 +1,6 @@
-# Listing Legumista in Anthropic's and OpenAI's plugin directories
+# Listing the Legume Information System plugin in Anthropic's and OpenAI's plugin directories
 
-A checklist for getting Legumista accepted into two directories:
+A checklist for getting the Legume Information System plugin (formerly Legumista) accepted into two directories:
 
 - **Anthropic:** the Claude directory, for claude.ai, Claude Desktop, mobile, Cowork and Claude Code.
 - **OpenAI:** the ChatGPT and Codex plugin directory.
@@ -13,7 +13,7 @@ Compiled 2026-12-14 from three kinds of source:
 - the Legumista source code at that day's working tree, with an uncommitted `Dockerfile` change
 - the live server at mcp.legumeinfo.org, queried that day: version 4.2.9, 36 tools
 
-The plan for OpenAI builds on an earlier draft patch, `legumista-plugin.patch`. That patch adds `plugins/legumista/`, `.agents/plugins/marketplace.json`, `docs/openai-plugin.md` and `scripts/build_openai_plugin.py`.
+The plan for OpenAI builds on an earlier draft patch, `legumista-plugin.patch`. That patch adds `plugins/lis/`, `.agents/plugins/marketplace.json`, `docs/openai-plugin.md` and `scripts/build_openai_plugin.py`.
 
 Each item is tagged with the directory it applies to:
 
@@ -29,7 +29,7 @@ Where a requirement wasn't documented, the item says so.
 
 | | Anthropic | OpenAI |
 |---|---|---|
-| What is listed | An **MCP connector**, a **plugin**, or both. They are separate submissions. | A **plugin** (a ZIP of `plugins/legumista/`) that wraps the MCP server |
+| What is listed | An **MCP connector**, a **plugin**, or both. They are separate submissions. | A **plugin** (a ZIP of `plugins/lis/`) that wraps the MCP server |
 | Where | Developer portal, claude.ai/directory/manage | OpenAI developer dashboard |
 | Who submits | A paid plan. On Team or Enterprise, an Owner or someone with the "Directory" role. | An organisation owner, or a member with "Apps Management Write". Identity must be verified. |
 | Authentication | None is supported by default | Declare `auth.type: "none"` in the ZIP's `mcp.json` |
@@ -43,7 +43,7 @@ Where a requirement wasn't documented, the item says so.
 **What the stricter platform demands, by topic:**
 
 - **Annotations:** OpenAI's rules are stricter, so set all three hints and a title on every tool.
-- **Web tools:** OpenAI's rules are stricter. `web_search` scraped search engines through `ddgs`. Both web tools have now been removed from Legumista entirely (2026-12-21).
+- **Web tools:** OpenAI's rules are stricter. `web_search` scraped search engines through `ddgs`. Both web tools have now been removed from the server entirely (2026-12-21).
 - **Testing:** OpenAI requires more evidence.
 - **Icon:** Anthropic's size rule is stricter.
 
@@ -70,7 +70,7 @@ The original questions:
 
 ---
 
-## 3. Server changes in `legumista`
+## 3. Server changes in `lis_mcp`
 
 Status 2026-12-21: everything here is done on the `marketplace-plugins` branch (commits `fced722` and `1af7a67`, plus the error handling, titles and drafts since, uncommitted) except the `read_paper` decision in 3.3. The two paid eval runs are declined. The full suite passes (740 tests).
 
@@ -78,7 +78,7 @@ These apply to both directories. Both reviews look at whatever the public server
 
 ### 3.1 The `tabix_index` write gate (bug)
 
-- [x] **[A+O]** `_tabix_index` (`legumista/tools_pysam.py`) never checks `allow_write`.
+- [x] **[A+O]** `_tabix_index` (`lis_mcp/tools_pysam.py`) never checks `allow_write`.
   - `read_only=not allow_write` (line 1058) only changes the label the tool advertises.
   - I reproduced it on 2026-12-14 against a scratch copy: with `allow_write=False`, the tool was still served, still labelled read-only, created `<file>.gz` and overwrote an existing `<file>.gz.tbi`. The cause is `force=True` at line 978.
   - `samtools` and `bcftools` are gated correctly, in `_dispatch` at line 863.
@@ -90,7 +90,7 @@ These apply to both directories. Both reviews look at whatever the public server
 
 ### 3.2 Honest annotations on every tool
 
-- [x] **[A+O]** Remove the `or public` override at `legumista/mcp_server.py`. With 3.1 and 3.3 done, every tool the public server lists is read-only, so the label stays true and public users still aren't asked for permission.
+- [x] **[A+O]** Remove the `or public` override at `lis_mcp/mcp_server.py`. With 3.1 and 3.3 done, every tool the public server lists is read-only, so the label stays true and public users still aren't asked for permission.
 - [x] **[O]** Set `destructiveHint` and `openWorldHint` explicitly on every tool (G 6.3). Done: closed-world are `lis_find`, `lis_files`, `lis_synteny`, every `mine_*` tool and `tabix_index`. Everything else is open-world, including `lis_gene`, `extract_features`, `jbrowse_link` and `gcv_link`, because a gene selector may ask NCBI. Destructive only when writes are on: `samtools`, `bcftools`, `tabix_index`. The reasoning is in the code (`Tool.open_world`, `_CLOSED_WORLD` in `tools_lis.py`).
   - For a read-only tool, `destructiveHint` is `false`.
   - `openWorldHint` should be `true` for tools that reach outside services or arbitrary addresses: NCBI and EDirect, OpenAlex, Crossref, Europe PMC, Unpaywall, `read_paper`, and the htslib tools when given a URL.
@@ -100,11 +100,11 @@ These apply to both directories. Both reviews look at whatever the public server
 
 ### 3.3 Web tools removed
 
-- [x] **[A+O]** Remove `web_search` and `web_fetch`. Done 2026-12-21: both tools, `legumista_agent/tools_local.py`, the `ddgs` dependency and every mention in the instructions and docs are gone, for self-hosted servers too. (An earlier `LEGUMISTA_WEB_TOOLS` switch was dropped in favour of this.) The reasons:
+- [x] **[A+O]** Remove `web_search` and `web_fetch`. Done 2026-12-21: both tools, `legumista_agent/tools_local.py`, the `ddgs` dependency and every mention in the instructions and docs are gone, for self-hosted servers too. (An earlier `LIS_MCP_WEB_TOOLS` switch was dropped in favour of this.) The reasons:
   - **`web_search`** used `ddgs`, which scraped search engines rather than calling an official API. OpenAI's G 3.5(a) forbids this outright, and it's hard to defend under Anthropic's "own or legitimately proxied APIs" rule.
   - **`web_fetch`** fetched any URL as text. It couldn't read PDFs: it decoded them as UTF-8 and returned garbage. `read_paper` reads open-access PDFs, and never depended on `web_fetch`.
-- [x] **[A+O]** Make the server instructions match the tools actually served. The web-tool lines are removed from the instructions (now `legumista/instructions.md`), and the section is now titled "Literature".
-- [x] **[A+O] Judgement call:** `read_paper` also fetches any URL you pass as `url`. Decided 2026-12-21: on the public server it stays open to any public host but returns **only PDFs**, which is what keeps it a paper reader rather than a general web fetch (OpenAI G 3.5). To reach as many papers as possible within that, an article's web page is now read as the PDF it names in `citation_pdf_url` (the tag publishers set so Google Scholar finds the PDF), and a DOI with no open-access copy listed by OpenAlex or Unpaywall is tried at its publisher's page the same way. Checked live on Frontiers and PLOS article pages. The full toolset also reads any other web page as text. Say in both submissions that `url` serves papers found by other connectors. Originally: Consider limiting that parameter on the public server to the hosts OpenAlex and Unpaywall return, or to an allowlist. `LEGUMISTA_PYSAM_ALLOWED_URLS` sets a pattern you could follow. Otherwise, explain in both submissions why it's needed.
+- [x] **[A+O]** Make the server instructions match the tools actually served. The web-tool lines are removed from the instructions (now `lis_mcp/instructions.md`), and the section is now titled "Literature".
+- [x] **[A+O] Judgement call:** `read_paper` also fetches any URL you pass as `url`. Decided 2026-12-21: on the public server it stays open to any public host but returns **only PDFs**, which is what keeps it a paper reader rather than a general web fetch (OpenAI G 3.5). To reach as many papers as possible within that, an article's web page is now read as the PDF it names in `citation_pdf_url` (the tag publishers set so Google Scholar finds the PDF), and a DOI with no open-access copy listed by OpenAlex or Unpaywall is tried at its publisher's page the same way. Checked live on Frontiers and PLOS article pages. The full toolset also reads any other web page as text. Say in both submissions that `url` serves papers found by other connectors. Originally: Consider limiting that parameter on the public server to the hosts OpenAlex and Unpaywall return, or to an allowlist. `LIS_MCP_PYSAM_ALLOWED_URLS` sets a pattern you could follow. Otherwise, explain in both submissions why it's needed.
 
 ### 3.4 Other server points
 
@@ -114,7 +114,7 @@ These apply to both directories. Both reviews look at whatever the public server
 
 ### 3.5 Public and full toolsets
 
-- [x] **[A+O]** `legumista/toolsets.py`: `public` is a fixed allowlist of 23 read-only tools; `full` is everything, and writes into the workspace. The toolset alone decides writes: the `--allow-write` flag is gone, and there is no `--read-only`. `report_data_issue` is full-only (`--allow-report` with `public` is refused). HTTP defaults to `public`, stdio to `full`; `LEGUMISTA_TOOLSET` or `--toolset` overrides. A tool added to the code is not public until its name is added to the allowlist. Tests: `tests/test_toolsets.py`, `tests/test_cli.py`.
+- [x] **[A+O]** `lis_mcp/toolsets.py`: `public` is a fixed allowlist of 23 read-only tools; `full` is everything, and writes into the workspace. The toolset alone decides writes: the `--allow-write` flag is gone, and there is no `--read-only`. `report_data_issue` is full-only (`--allow-report` with `public` is refused). HTTP defaults to `public`, stdio to `full`; `LIS_MCP_TOOLSET` or `--toolset` overrides. A tool added to the code is not public until its name is added to the allowlist. Tests: `tests/test_toolsets.py`, `tests/test_cli.py`.
   - Why: writes on a hosted server need a shared or per-conversation workspace, and labelling persistent scratch files read-only would likely fail OpenAI's §6.3 ("persisting artifacts"). Keeping writes local avoids both. The public toolset can stay fixed while new tools are added to `full`.
   - Kept public, because no official hosted connector covers them as used here (checked 2026-12-21): OpenAlex's own connector (`mcp.openalex.org`, by OurResearch) is in Claude's directory but needs each user's OAuth sign-in and daily budget, fetches no PDFs, and is "coming soon" for ChatGPT. NCBI/NLM publish no MCP server; Claude has Anthropic's PubMed connector, and OpenAI's Life Science Research plugin calls NCBI APIs from Codex skills, without SRA. Candidates to move to `full` later: `paper_search`, `ncbi_datasets`, `ncbi_entrez`.
 - [x] **[A+O]** The instructions are a template rendered for the tools served: line and block markers (`requires`, `any`, `unless`) and capability slots (`{{lit.doi}}`) that name the tool when served and otherwise point to another connector. Tool replies word their follow-up hints the same way (`toolsets.hint`). Tests check, for every toolset and setting, that the instructions name every served tool and no other, stay within budget, and keep the Rules, the section on moving between sources and the routing table within 4,096 characters; and that every description fits in 4,096 characters and names no unserved tool.
@@ -140,7 +140,7 @@ These apply to both directories. Both reviews look at whatever the public server
 These are changes to mcp.legumeinfo.org. Each needs explicit approval from whoever runs it.
 
 - [ ] **[A+O]** Deploy the server with the changes in §3.
-- [ ] **[A+O]** Serve the `public` toolset. Compose runs the server over HTTP, which defaults to `public`; make sure production's `.env` does not set `LEGUMISTA_TOOLSET=full`. The startup log line shows `toolset=public, read-only`.
+- [ ] **[A+O]** Serve the `public` toolset. Compose runs the server over HTTP, which defaults to `public`; make sure production's `.env` does not set `LIS_MCP_TOOLSET=full`. The startup log line shows `toolset=public, read-only`.
 - [ ] **[O]** Domain verification: serve OpenAI's challenge token as plain text at `https://mcp.legumeinfo.org/.well-known/openai-apps-challenge`. That means either a server route or a Cloudflare rule.
 - [ ] **[A]** No firewall change is needed. Anthropic's connector traffic comes from `160.79.104.0/21` and `153.61.208.0/20`, which only matters if the server ever restricts who can reach it.
 - [ ] **[A+O]** Uptime: neither platform publishes a number. Anthropic shows a health badge: "Healthy" at an error rate of 2% or less, "Degraded" above 5%.
@@ -150,7 +150,7 @@ These are changes to mcp.legumeinfo.org. Each needs explicit approval from whoev
 ## 5. Pages to publish
 
 - [ ] **[A+O] Privacy policy (HTTPS URL).** Draft 2026-12-21: `docs/privacy-policy.md`, awaiting approval; operator NCGR, contact mwiese@ncgr.org, effective 2027-01-01, logs kept 14 days. Open: where to publish, and how the 14 days is enforced. `compose.yaml` now rotates the container log by size (5 files of 10 MB), but Docker cannot rotate by age, so with little traffic a line could outlive 14 days. It must cover what you collect, how you use it, how you store it and how long you keep it, who else receives data, and a contact. Write it from what the code actually does:
-  - **The request log.** According to `legumista/request_log.py`, it records each caller's IP address as reported by Cloudflare, the browser string, the JSON-RPC method and the tool name.
+  - **The request log.** According to `lis_mcp/request_log.py`, it records each caller's IP address as reported by Cloudflare, the browser string, the JSON-RPC method and the tool name.
   - **Cloudflare**, which sits in front of the server.
   - **Outside services that receive users' queries:** NCBI and EDirect, OpenAlex, Crossref (including the contact email sent for the polite pool), Europe PMC, Unpaywall, and remote data hosts reached through htslib.
   - **How long logs are kept.** Not determined: check the production setup.
@@ -169,25 +169,25 @@ Status 2026-12-21: the layout below exists on the `marketplace-plugins` branch. 
 On 2026-12-14 I applied the OpenAI patch to an empty scratch repository and added the Claude plugin files next to the OpenAI ones. `claude plugin validate` passed for both the marketplace and the plugin folder. Claude Code ignored the OpenAI-format `plugin.json` and `mcp.json`, and loaded exactly one server, from `.mcp.json`. The two formats can share a folder:
 
 ```
-legumista/
+lis_mcp/
 ├── .agents/plugins/marketplace.json     [O] Codex marketplace (from the patch)
-├── .claude-plugin/marketplace.json      [A] Claude marketplace → "source": "./plugins/legumista"
-├── plugins/legumista/
+├── .claude-plugin/marketplace.json      [A] Claude marketplace → "source": "./plugins/lis"
+├── plugins/lis/
 │   ├── plugin.json                      [O] agent-plugins schema with the com.openai extension
 │   ├── mcp.json                         [O] "type": "streamable-http"
 │   ├── .claude-plugin/plugin.json       [A] Claude manifest
 │   ├── .mcp.json                        [A] "type": "http"
 │   ├── README.md                        [A] plugin listings need a README
 │   ├── LICENSE
-│   └── assets/legumista.png             [A+O] icon
-├── scripts/build_openai_plugin.py       [O] builds dist/legumista.zip from HEAD
+│   └── assets/icon.png             [A+O] icon
+├── scripts/build_openai_plugin.py       [O] builds dist/lis.zip from HEAD
 └── .mcp.json                            the dev server, unchanged
 ```
 
-- [x] **[A+O]** Add the Claude files above to the OpenAI layout, using the files in `~/git/legumista-claude-plugin` as the starting point. Give both marketplaces the same name, `legumeinfo`.
+- [x] **[A+O]** Add the Claude files above to the OpenAI layout, using the files in `~/git/legumista-claude-plugin` as the starting point. Give both marketplaces the same name, `ncgr` (it was `legumeinfo` until 2026-12-22, when the user chose NCGR, the organization with both team accounts).
 - [x] **[A+O]** Keep `name`, `version` and `description` the same in both manifests. Done: `build_openai_plugin.py` refuses to build when they differ, and `tests/test_plugin_manifests.py` checks it. The plugin's version is separate from the server's.
-  - **[A]** If `version` is set, Claude Code only updates users' copies when it changes. `claude plugin tag` creates matching `legumista--v<version>` git tags.
-- [ ] **[A] Icon too small for Anthropic.** The patch's `assets/legumista.png` was 364 × 364 px, and it is now missing altogether (see the status note above). That's fine for OpenAI (square, 48–4096 px, at most 5 MiB), but Anthropic wants a square PNG of **512–2048 px** under 2 MB. Make it at least 512 × 512 and use it for both. Anthropic uses it as the listing icon only the **first** time the plugin is saved or submitted, so get it right before then. (`~/Downloads/legumeinfo-logo-32x.png` is also too small.)
+  - **[A]** If `version` is set, Claude Code only updates users' copies when it changes. `claude plugin tag` creates matching `lis--v<version>` git tags.
+- [x] **[A] Icon too small for Anthropic.** Done 2026-12-22: `plugins/lis/assets/icon.png` is a 512 × 512 PNG of 497 KB. The patch's `assets/icon.png` was 364 × 364 px, and it is now missing altogether (see the status note above). That's fine for OpenAI (square, 48–4096 px, at most 5 MiB), but Anthropic wants a square PNG of **512–2048 px** under 2 MB. Make it at least 512 × 512 and use it for both. Anthropic uses it as the listing icon only the **first** time the plugin is saved or submitted, so get it right before then. (`~/Downloads/legumeinfo-logo-32x.png` is also too small.)
 - [ ] **[A]** Add `privacyPolicyUrl` to `.claude-plugin/plugin.json` once §5 is published. The validator warns until then.
 - [ ] **[O]** Add `privacyPolicyURL` and `termsOfServiceURL` to `interface` in `plugin.json`. The build script reports both as missing.
 - [ ] **[O]** Optionally add `brandColor` (`#RRGGBB`, at least 2:1 contrast against white) and `brandColorDark` (2:1 against `#212121`; derived if left out).
@@ -203,7 +203,7 @@ Draft values come from the OpenAI patch. Reuse them on both platforms where the 
 
 | Field | Anthropic limit | OpenAI limit | Draft |
 |---|---|---|---|
-| Name | ≤100 characters | `displayName` ≤30; must not end in "MCP" or "Server" | Legumista |
+| Name | ≤100 characters | `displayName` ≤30; must not end in "MCP" or "Server" | Legume Information System |
 | Short description | One-liner ≤200 | `shortDescription` ≤30 | "Explore legume genomics" (OpenAI). For Anthropic: "Search the Legume Information System, NCBI and research literature for evidence about legume genes, genomes and traits." |
 | Long description | ≤2,000 | `longDescription` ≤4,000 | "Find genome assemblies, look up genes and compare chromosome regions across legumes. Search the LIS Data Store and InterMine databases for trait associations, markers and gene families. Trace findings to published studies and check identifiers against source records." |
 | Category | 1–5 categories (list not documented) | e.g. "Scientific Research" | Science / Scientific Research |
@@ -221,7 +221,7 @@ Draft values come from the OpenAI patch. Reuse them on both platforms where the 
 
 - [ ] **[A+O]** `npx @modelcontextprotocol/inspector --cli https://mcp.legumeinfo.org --transport http --method tools/list`. Confirm the tool list, titles and all three annotations.
 - [ ] **[A]** Add the server as a custom connector on claude.ai and call **every** tool in a chat. Then tick the "Test & launch" box. No evidence upload is asked for.
-- [ ] **[A]** Install the plugin from the Claude marketplace in Claude Code: `/plugin marketplace add legumeinfo/legumista`, then `/plugin install legumista@legumeinfo`. Check that `/mcp` shows `legumista` connected.
+- [ ] **[A]** Install the plugin from the Claude marketplace in Claude Code: `/plugin marketplace add legumeinfo/legumista`, then `/plugin install lis@ncgr`. Check that `/mcp` shows `plugin:lis:lis` connected.
 - [ ] **[O]** Test with Codex in a temporary `CODEX_HOME`, as `docs/openai-plugin.md` describes.
 - [ ] **[O]** Write **exactly 5 positive** test cases, each with `tools_triggered` and `expected_behavior`, and **3 negative** ones, such as requests the plugin should decline or pass on. Run them against the draft in the dashboard. Drafted 2026-12-21 in `plugin.json` (`extensions.com.openai.review.test_cases`, where OpenAI imports them from; read-only in the dashboard) and `listing-drafts.md`. Still to do: run them against production after the deploy.
 - [ ] **[O]** Record a demo video that reviewers can open, and fill in `review.demo_recording_url`.
@@ -250,7 +250,7 @@ Draft values come from the OpenAI patch. Reuse them on both platforms where the 
 ### OpenAI (developer dashboard)
 
 1. Verify your identity (§2) and the domain (§4).
-2. Upload `dist/legumista.zip`, built from a commit. The build script adds `auth.type: "none"` to the ZIP's `mcp.json` only, because Codex 0.175.0 skips the server if the local file has it.
+2. Upload `dist/lis.zip`, built from a commit. The build script adds `auth.type: "none"` to the ZIP's `mcp.json` only, because Codex 0.175.0 skips the server if the local file has it.
 3. Fill in the listing, test cases, demo URL, release notes and countries. Complete the attestations and submit. Only one review can be active at a time. Feedback arrives by email, and you can appeal by replying.
 4. After approval, you choose when to publish.
 

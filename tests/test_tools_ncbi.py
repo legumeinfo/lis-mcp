@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from legumista import tools_ncbi as N
+from lis_mcp import tools_ncbi as N
 
 
 def _assemblies(n_contigs=299):
@@ -230,10 +230,10 @@ def test_edirect_never_builds_a_contact_address_from_the_user_and_host(monkeypat
             return b"", b""
     monkeypatch.setattr(N.subprocess, "Popen", FakePopen)
     monkeypatch.delenv("EMAIL", raising=False)
-    monkeypatch.setenv("LEGUMISTA_CONTACT_EMAIL", "operator@example.org")
+    monkeypatch.setenv("LIS_MCP_CONTACT_EMAIL", "operator@example.org")
     N._exec(["esearch"])
     assert seen["EMAIL"] == "operator@example.org"
-    monkeypatch.delenv("LEGUMISTA_CONTACT_EMAIL")
+    monkeypatch.delenv("LIS_MCP_CONTACT_EMAIL")
     N._exec(["esearch"])
     assert seen["EMAIL"] == "you@example.org"
     monkeypatch.setenv("EMAIL", "set-for-edirect@example.org")

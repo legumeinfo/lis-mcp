@@ -1,4 +1,4 @@
-"""Spec-conformance for the *entire* exposed toolset: every tool legumista ships must
+"""Spec-conformance for the *entire* exposed toolset: every tool the server ships must
 produce a valid OpenAI function-tool spec (mcp_server normalizes the MCP schema the same way). Parametrized
 over the real tools, so adding one with a bad name or malformed schema fails the build."""
 import json
@@ -6,9 +6,9 @@ import re
 
 import pytest
 
-from legumista.tools_literature import literature_tools
-from legumista.tools_ncbi import ncbi_tools
-from legumista.tools_pysam import bio_tools
+from lis_mcp.tools_literature import literature_tools
+from lis_mcp.tools_ncbi import ncbi_tools
+from lis_mcp.tools_pysam import bio_tools
 
 NAME_GRAMMAR = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")   # OpenAI / MCP tool-name grammar
 ALL_TOOLS = literature_tools() + ncbi_tools() + bio_tools(allow_write=True)

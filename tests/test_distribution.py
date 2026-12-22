@@ -1,7 +1,6 @@
 """Distribution-coherence tests — invariants that silently drift on a release and break
 publishing: the official MCP Registry manifest (server.json) must stay in lockstep with
-the package, and the registry's namespace-verification marker must match. Pure file
-checks: no network."""
+the package and point at the hosted server. Pure file checks: no network."""
 import json
 import pathlib
 import tomllib
@@ -14,28 +13,22 @@ def _pyproject():
         return tomllib.load(f)
 
 
-def test_server_json_matches_package():
-    """server.json must point at THIS package with a version identical to pyproject —
-    the exact pair that drifts when the version is bumped without updating the manifest,
-    which the registry then rejects."""
+def test_server_json_lists_the_hosted_server():
+    """The registry lists the hosted server by its URL; the package is not on PyPI, so
+    server.json must not claim a package entry the registry would fail to verify. Its
+    version tracks pyproject's, which is what drifts when a release forgets one."""
     proj = _pyproject()["project"]
     doc = json.loads((ROOT / "server.json").read_text())
     assert doc["version"] == proj["version"]
-
-    pkg = next(p for p in doc["packages"] if p["registryType"] == "pypi")
-    assert pkg["identifier"] == proj["name"]
-    assert pkg["version"] == proj["version"]
-    assert pkg["transport"]["type"] == "stdio"
-    # everything ships in one package -> invocation is `uvx legumista mcp`, no `--from extra`
-    assert any(a.get("value") == "mcp" for a in pkg["packageArguments"])
-    assert not any(a.get("name") == "--from" for a in pkg.get("runtimeArguments", []))
-
-
-def test_readme_namespace_marker_matches_manifest():
-    """The registry verifies the PyPI namespace via an `mcp-name:` marker in the README
-    (the PyPI description); it must match server.json's name or verification fails."""
-    name = json.loads((ROOT / "server.json").read_text())["name"]
-    assert f"mcp-name: {name}" in (ROOT / "README.md").read_text()
+    assert doc["remotes"] == [{"type": "streamable-http", "url": "https://mcp.legumeinfo.org"}]
+    assert "packages" not in doc
+    # Proved by a DNS TXT record on legumeinfo.org, the domain the URL is on.
+    assert doc["name"].startswith("org.legumeinfo/")
+    label = f'LABEL io.modelcontextprotocol.server.name="{doc['name']}"'
+    assert label in (ROOT / "Dockerfile").read_text()
+    # The plugins connect to the same server.
+    plugin = json.loads((ROOT / "plugins" / "lis" / ".mcp.json").read_text())
+    assert plugin["mcpServers"]["lis"]["url"] == doc["remotes"][0]["url"]
 
 
 def test_dockerfile_smoke_check_names_only_tools_that_exist():
@@ -48,13 +41,13 @@ def test_dockerfile_smoke_check_names_only_tools_that_exist():
     reverse is deliberately not required, because the list is a hand-picked smoke sample,
     not an inventory."""
     import re
-    from legumista.tools_lis import lis_tools
-    from legumista.tools_mine import mine_tools
-    from legumista.tools_literature import literature_tools
-    from legumista.tools_ncbi import ncbi_tools
-    from legumista.tools_pysam import bio_tools
-    from legumista.tools_verify import verify_tools
-    from legumista.tools_function import function_tools
+    from lis_mcp.tools_lis import lis_tools
+    from lis_mcp.tools_mine import mine_tools
+    from lis_mcp.tools_literature import literature_tools
+    from lis_mcp.tools_ncbi import ncbi_tools
+    from lis_mcp.tools_pysam import bio_tools
+    from lis_mcp.tools_verify import verify_tools
+    from lis_mcp.tools_function import function_tools
 
     served = {t.name for t in (literature_tools() + ncbi_tools() + lis_tools() + function_tools()
                                + mine_tools() + bio_tools()

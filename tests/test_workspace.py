@@ -2,8 +2,8 @@
 local path handed to samtools, bcftools, tabix or extract_features passes through."""
 import os
 
-from legumista import config
-from legumista.workspace import _is_sensitive, _sandbox_path
+from lis_mcp import config
+from lis_mcp.workspace import _is_sensitive, _sandbox_path
 
 
 def test_workspace_root_is_not_sensitive():
@@ -30,10 +30,10 @@ def test_sandbox_refuses_the_servers_own_catalog_and_cache(tmp_path, monkeypatch
     """An operator may point the cache or the pinned catalog inside the workspace. No
     tool may then address them: overwriting either would change what every later lis_*
     call is told, and the cache also holds htslib's scratch directory."""
-    from legumista import tools_catalog
+    from lis_mcp import tools_catalog
 
     monkeypatch.setattr(config, "WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("LEGUMISTA_CACHE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("LIS_MCP_CACHE_DIR", str(tmp_path / "state"))
     pin = tmp_path / "pinned.json"
     monkeypatch.setattr(tools_catalog, "CATALOG_PATH", str(pin))
     for p in ("state", "state/catalog.json", "state/htslib/x.bam.bai", "pinned.json"):
