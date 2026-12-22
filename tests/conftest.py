@@ -1,10 +1,10 @@
 """Suite-wide isolation.
 
-Two globals would otherwise leak between the tests and the developer's machine: the
-catalog cache directory (a real one exists at ~/.cache/lis-mcp once the server has run
-once) and the webhook secret. A test that expects "no catalog" would quietly pass or fail
-depending on whether the machine happened to have a cached one, which is exactly the kind
-of failure that only shows up in CI.
+The catalog settings would otherwise leak between the tests and the developer's machine,
+the cache directory above all (a real one exists at ~/.cache/lis-mcp once the server has
+run once). A test that expects "no catalog" would quietly pass or fail depending on
+whether the machine happened to have a cached one, which is exactly the kind of failure
+that only shows up in CI.
 
 DSCensor, which reads the catalog, is not on PyPI yet, so the catalog-backed tests (about
 270 of them) would skip without it. Rather than skip them silently, the suite finds it
@@ -65,7 +65,6 @@ def pytest_configure(config):
 def _isolate_catalog_env(tmp_path, monkeypatch):
     monkeypatch.setenv("LIS_MCP_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.delenv("LIS_MCP_CATALOG_URL", raising=False)
-    monkeypatch.delenv("LIS_MCP_WEBHOOK_SECRET", raising=False)
     monkeypatch.delenv("LIS_MCP_TOOLSET", raising=False)
     monkeypatch.setenv("LIS_MCP_CATALOG_POLL", "0")   # never start a poller in tests
 

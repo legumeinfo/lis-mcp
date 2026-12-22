@@ -298,10 +298,10 @@ def serve(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000,
        first because `build_server` projects the resident map into the server's
        `instructions`, and instructions are sent once at initialize.
     2. **The server is built**, with whatever catalog step 1 produced.
-    3. **Refresh is armed** — the webhook (HTTP only, and only with a secret set) and the
-       background poller, both of which hot-swap the catalog in place afterwards.
+    3. **Refresh is armed** — the background poller, which hot-swaps the catalog in
+       place afterwards.
     """
-    from . import catalog_source, tools_catalog, webhook
+    from . import catalog_source, tools_catalog
 
     log = log or (lambda _msg: None)
 
@@ -312,9 +312,6 @@ def serve(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000,
         log(f"    {report['stamp']}")
 
     server = build_server(toolset=toolset, allow_report=allow_report)
-
-    if transport != "stdio":
-        webhook.register(server, refresh_fn=tools_catalog.refresh, log=log)
 
     if tools_catalog.is_pinned():
         log("[*] catalog polling: off (LIS_MCP_CATALOG_PATH pins a local catalog)")

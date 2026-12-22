@@ -13,8 +13,8 @@ __pycache__/
 .DS_Store
 *.swp
 
-# Docker Compose's environment file. Holds LIS_MCP_WEBHOOK_SECRET, so it must never
-# be committed. `.env.example` is the checked-in template.
+# Docker Compose's environment file. It holds local settings, possibly secrets, so it
+# must never be committed. `.env.example` is the checked-in template.
 .env
 
 # The LIS catalog is a downloaded build artifact, not source: the server fetches it

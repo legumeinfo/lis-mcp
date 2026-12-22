@@ -100,7 +100,7 @@ def test_fetch_sends_conditional_headers_on_the_second_call(monkeypatch):
 
 
 def test_force_skips_the_conditional_headers(monkeypatch):
-    """The webhook forces: a publisher saying 'it changed' should not be argued with by
+    """A forced fetch: a caller saying 'it changed' should not be argued with by
     a stale ETag."""
     _stub(monkeypatch, headers={"ETag": '"v1"'})
     S.fetch()

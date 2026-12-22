@@ -39,8 +39,7 @@ Configuration, never parameters: LIS_MCP_GITHUB_APP_ID, LIS_MCP_GITHUB_APP_KEY_F
 (the App's private key, PEM), optionally LIS_MCP_GITHUB_APP_INSTALLATION_ID,
 LIS_MCP_REPORT_REPOS (`service=owner/repo#label,...`), LIS_MCP_METADATA_REPO and
 LIS_MCP_REPORT_DAILY_LIMIT. The tool is served only in the full toolset, when the
-server runs with --allow-report and an App is configured, so it fails closed like the
-refresh webhook.
+server runs with --allow-report and an App is configured, so it fails closed.
 """
 import asyncio
 import datetime

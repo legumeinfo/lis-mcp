@@ -57,7 +57,6 @@ Everything is one package, `lis_mcp/`:
   through, the survey views `lis_find` answers with, and the catalog map).
 - `catalog_source.py` — where `catalog.json` comes from: the published URL, the
   on-disk cache, conditional GETs, and the background poller.
-- `webhook.py` — `POST /catalog/refresh`, authenticated with GitHub's HMAC scheme.
 - `genes.py` — gene selectors (`ids`, `region`, `family`, `translate_to`): a gene list
   by definition, resolved on every call; nothing is stored, so nothing needs a session.
   `translate_to` goes by locus, name or synonym, LegumeMine's pangene sets, then gene
@@ -84,8 +83,8 @@ Everything is one package, `lis_mcp/`:
 Beside it:
 
 - `compose.yaml` / `.env.example` — the deployment path: builds the image from the
-  checkout and runs it as an HTTP server. `.env` is gitignored (it holds the webhook
-  secret); the compose file is meant to be used unedited.
+  checkout and runs it as an HTTP server. `.env` is gitignored (it holds local
+  settings, possibly secrets); the compose file is meant to be used unedited.
 - **The catalog is not in this repository.** It is a build artifact of
   [LIS-autocontent](https://github.com/legumeinfo/LIS-autocontent)'s `populate-catalog`,
   published as a release asset and downloaded at startup (`LIS_MCP_CATALOG_URL`), then
@@ -170,9 +169,6 @@ Beside it:
   failure path leaves the previous catalog serving. If you touch that ordering, the tests
   that guard it are `test_a_bad_publish_does_not_clobber_a_good_cache` and
   `test_a_failed_refresh_keeps_serving_the_previous_catalog`.
-- **The refresh webhook fails closed.** No `LIS_MCP_WEBHOOK_SECRET`, no route. Keep it
-  that way: it is the only endpoint that acts on an unauthenticated request's say-so, and
-  the signature check must stay constant-time.
 - **One command, one package.** `lis-mcp` (the only `[project.scripts]` entry, with no
   subcommands) starts the server — there is deliberately no separate server binary. The
   package is not on PyPI: local users run the image the `Dockerfile` builds, which also

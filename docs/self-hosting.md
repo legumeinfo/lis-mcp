@@ -65,7 +65,7 @@ in-memory mounts: `/tmp` and the workspace `/work`, which is emptied on restart.
 
 By default the port is open to this machine only. To serve other machines, set
 `LIS_MCP_BIND=0.0.0.0` in `.env`, and put the server behind a proxy that handles
-TLS; otherwise traffic, including the webhook secret, travels unencrypted.
+TLS; otherwise traffic travels unencrypted.
 
 ## Run it for one client, with your own files
 
@@ -173,45 +173,13 @@ preview. Set it on a shared server.
 `lis-autocontent populate-catalog` builds the catalog, and each build is published as
 a release asset of
 [datastore-metadata](https://github.com/matthewwiese/datastore-metadata/releases). A
-running server picks up a new catalog in three ways.
+running server picks up a new catalog in two ways.
 
 1. **At startup.** The server asks for the catalog, sending the `ETag` and
    `Last-Modified` values it last saw. If the catalog has not changed, the reply is a
    `304` and nothing is downloaded.
 2. **On a timer.** The same check runs every 24 hours. `LIS_MCP_CATALOG_POLL` sets the
    interval in seconds; `0` turns the check off.
-3. **When a catalog is published.** A webhook can tell the server to fetch the new
-   catalog at once.
-
-To turn on the webhook, give the server a secret. With Compose, put it in `.env`:
-
-```bash
-echo "LIS_MCP_WEBHOOK_SECRET=$(openssl rand -hex 32)" >> .env
-docker compose up -d
-```
-
-This adds the route `POST /catalog/refresh`. Without a secret, the route does not exist.
-The server checks each request with GitHub's `X-Hub-Signature-256` scheme: an
-HMAC-SHA256 of the body, keyed with the secret.
-
-In the datastore-metadata repository, add a webhook under **Settings → Webhooks**. Point
-it at `https://<your-host>/catalog/refresh`, with the same secret and the content type
-`application/json`. Each published release then refreshes the server. GitHub's `ping`
-event gets an answer without a fetch.
-
-To send the request yourself, for example from a CI system other than GitHub:
-
-```bash
-BODY='{"action":"published"}'
-SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$LIS_MCP_WEBHOOK_SECRET" | awk '{print $2}')
-curl -fsS -X POST http://127.0.0.1:8000/catalog/refresh \
-  -H "X-Hub-Signature-256: sha256=$SIG" \
-  -H 'Content-Type: application/json' \
-  -d "$BODY"
-```
-
-The reply says `updated`, `unchanged`, `pinned` or `error`, with a reason. A failed
-refresh answers `502`, so GitHub shows the delivery as failed.
 
 **A bad catalog does not replace a good one.** The server swaps in a new catalog only
 after it has parsed, contains a non-empty `collections` list and a `stats` object, and
@@ -228,7 +196,7 @@ collection changes it.
 ### Using a fixed catalog
 
 Set `LIS_MCP_CATALOG_PATH` to a local `catalog.json` to use it as it is. The server
-then downloads nothing and does not poll, and the webhook replies `pinned`. Use this to
+then downloads nothing and does not poll. Use this to
 work offline or to repeat an analysis on the same data.
 
 ```bash
@@ -300,7 +268,7 @@ proxy in front of the server should pass every path through unchanged.
 ## Configuration
 
 All settings are environment variables. With Compose, put them in `.env`, which git
-ignores because it holds the webhook secret. `.env.example` describes each one.
+ignores because it can hold secrets. `.env.example` describes each one.
 
 The server was called Legumista until 2026-12. Settings with the old `LEGUMISTA_` prefix
 still work when the `LIS_MCP_` name is unset, and the server logs a reminder to rename
@@ -314,7 +282,6 @@ them at startup.
 | `LIS_MCP_CATALOG_PATH` | unset | Use this local `catalog.json`. Nothing is downloaded, and polling is off. |
 | `LIS_MCP_CACHE_DIR` | `/var/cache/lis-mcp` in the image (`~/.cache/lis-mcp` outside it) | Where the downloaded catalog is kept. |
 | `LIS_MCP_CATALOG_POLL` | `86400` | Seconds between checks for a new catalog. `0` turns checks off. |
-| `LIS_MCP_WEBHOOK_SECRET` | unset | Turns on `POST /catalog/refresh`. |
 | `LIS_MCP_DSCENSOR_PATH` | set in the image | Where to find DSCensor. Needed only outside the image, for development. |
 
 ### Server

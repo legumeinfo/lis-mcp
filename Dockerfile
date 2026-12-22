@@ -43,11 +43,6 @@
 #   docker run --rm -i -v /path/to/catalog.json:/etc/lis-mcp/catalog.json:ro \
 #       -e LIS_MCP_CATALOG_PATH=/etc/lis-mcp/catalog.json lis-mcp
 #
-# Refresh a running container the moment a new catalog is published -- set a secret and
-# point a GitHub webhook (or any signed POST) at /catalog/refresh:
-#
-#   docker run -e LIS_MCP_WEBHOOK_SECRET=... -p 8000:8000 lis-mcp -t http --host 0.0.0.0
-#
 # The `dscensor` package supplies the CatalogController and IS cloned below, since it is
 # not on PyPI yet.
 FROM python:3.12-slim
@@ -190,10 +185,9 @@ import sys, os; sys.path.insert(0, os.environ['LIS_MCP_DSCENSOR_PATH']); \
 from dscensor.catalog import CatalogController; \
 print('dscensor CatalogController importable')"; \
     python -c "\
-from lis_mcp import catalog_source as s, webhook as w; \
+from lis_mcp import catalog_source as s; \
 assert s.catalog_url().startswith('https://'), s.catalog_url(); \
 assert s.cache_dir().is_dir(), s.cache_dir(); \
-assert w.register.__doc__; \
 print('catalog source', s.catalog_url()); \
 print('cache dir', s.cache_dir())"
 

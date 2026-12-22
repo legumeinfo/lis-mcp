@@ -469,8 +469,8 @@ def test_a_failed_refresh_keeps_serving_the_previous_catalog(unpinned, monkeypat
 
 
 def test_refresh_is_a_no_op_while_a_local_catalog_is_pinned(catalog, monkeypatch):
-    """A mounted catalog.json is an operator saying 'use exactly this'. A webhook from a
-    publisher must report that rather than quietly overriding it."""
+    """A mounted catalog.json is an operator saying 'use exactly this'. A refresh must
+    report that rather than quietly overriding it."""
     calls = []
     monkeypatch.setattr(S, "_open",
                         lambda *a, **k: calls.append(1) or _Resp(b"{}"))

@@ -1,7 +1,7 @@
 # Deployment for the Legume Information System (LIS) MCP server: builds the image from this checkout and runs
 # it as a long-lived HTTP endpoint.
 #
-#   cp .env.example .env     # then set a webhook secret (optional)
+#   cp .env.example .env     # optional settings
 #   docker compose up -d --build
 #   docker compose logs -f
 #
@@ -29,8 +29,7 @@ services:
 
     # Default binding is 127.0.0.1, so the server is reachable from this machine only.
     # Set LIS_MCP_BIND=0.0.0.0 in .env to expose it on the network — do that only behind
-    # something that terminates TLS, since MCP traffic and the webhook secret are
-    # otherwise in the clear. The old LEGUMISTA_BIND and LEGUMISTA_PORT names still work.
+    # something that terminates TLS, since MCP traffic is otherwise in the clear. The old LEGUMISTA_BIND and LEGUMISTA_PORT names still work.
     ports:
       - "${LIS_MCP_BIND:-${LEGUMISTA_BIND:-127.0.0.1}}:${LIS_MCP_PORT:-${LEGUMISTA_PORT:-8000}}:8000"
 
@@ -58,7 +57,7 @@ services:
       - logs:/var/log/lis-mcp
       # To pin a specific catalog instead of using the published one, uncomment this and
       # set LIS_MCP_CATALOG_PATH=/etc/lis-mcp/catalog.json in .env. Nothing is
-      # fetched, polling is off, and the refresh webhook reports "pinned".
+      # fetched and polling is off.
       # - ./catalog.json:/etc/lis-mcp/catalog.json:ro
       # For report_data_issue: the GitHub App's private key, read-only. Set
       # LIS_MCP_GITHUB_APP_KEY_FILE=/run/secrets/lis-mcp-app.pem in .env.

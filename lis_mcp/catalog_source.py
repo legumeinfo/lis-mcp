@@ -17,8 +17,8 @@ Resolution order, highest first:
 
 Note the asymmetry: a *read* never touches the network. `controller()` in tools_catalog
 loads whatever is already on disk, so no tool call can block on a 2.4 MB download or hang
-on a slow host. Fetching happens at three explicit moments — server startup, the refresh
-webhook, and the background poller — and each one swaps the loaded catalog only after the
+on a slow host. Fetching happens at two explicit moments — server startup and the background
+poller — and each one swaps the loaded catalog only after the
 download has been validated.
 
 Freshness is cheap: the server records the `ETag` and `Last-Modified` it was served and
@@ -268,8 +268,8 @@ def start_poller(refresh_fn, *, interval: int = None, log=None) -> bool:
     """Start the background refresh thread. Returns False if polling is disabled.
 
     `refresh_fn()` performs the whole check-and-swap and returns a report dict — in
-    practice `tools_catalog.refresh`. The poller owns only the schedule, so there is one
-    code path for a refresh whether it was triggered by the clock or by the webhook.
+    practice `tools_catalog.refresh`. The poller owns only the schedule; the check and
+    the swap live in one place.
     Idempotent: a second call is a no-op.
     """
     seconds = poll_interval() if interval is None else interval

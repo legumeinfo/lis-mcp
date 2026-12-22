@@ -45,7 +45,7 @@ controller, and only then rebinds it under the lock. Readers hold the old contro
 the length of one call, so an in-flight tool never sees a half-swapped catalog.
 
     LIS_MCP_CATALOG_PATH   optional: pin the server to this catalog.json (nothing is
-                             downloaded, polling is off, the webhook reports "pinned")
+                             downloaded, polling is off)
     LIS_MCP_DSCENSOR_PATH  optional: a dscensor source checkout, for running against
                              a working tree instead of an installed package
 """
@@ -156,7 +156,7 @@ def is_pinned() -> bool:
 def refresh(*, force: bool = False) -> dict:
     """Fetch the published catalog and, if it changed, swap it in.
 
-    This is what the webhook and the background poller call. The swap is the last step
+    This is what the background poller calls. The swap is the last step
     and happens only after the download has been validated and a controller built from
     it, so a bad publish leaves the running server on its previous catalog rather than
     taking the tools down.
