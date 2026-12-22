@@ -685,11 +685,24 @@ def test_species_without_a_mine_is_refused_without_a_doomed_query(mine, catalog)
         "a species with no mine must never be queried, only probed")
 
 
+def test_a_mine_without_the_class_is_not_called_missing(mine, catalog):
+    """A genus mine can exist without a breeding class (as of 2026-12-22 cajanusmine,
+    lensmine and medicagomine reject marker queries). Such a mine is not queried, and the
+    reply must say it has no such data, not that the genus has no mine."""
+    mine["models"]["glycinemine"] = {"Gene", "GeneFamily", "ExpressionValue", "QTL"}
+    out = M._marker_position({"marker": "BARC-0001", "taxon": "Glycine max"})
+    assert "has no InterMine" not in out and "not a published" not in out
+    assert "glycinemine holds no marker data" in out
+    assert "lis_find(taxon='Glycine max', type='markers')" in out
+    assert all("/query/results" not in u for u in mine["urls"])
+
+
 def test_a_live_mine_the_catalog_omits_is_probed_rather_than_refused(mine, catalog):
     """The catalog lists 8 of the 10 live genus mines — cajanusmine and lensmine answer
     /service/version but appear nowhere in it. Refusing on the catalog alone would deny
-    pigeonpea and lentil, both real crops with breeding data. A hardcoded allowance would
-    drift silently every time LIS adds a mine, so an unknown name is probed instead."""
+    pigeonpea and lentil their mines. A hardcoded allowance would drift silently every
+    time LIS adds a mine, so an unknown name is probed instead. (The QTL row here is a
+    fixture: as of 2026-12-22 cajanusmine holds no QTLs.)"""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["QTL > Name"],
                     "results": [["qSeed-1"]]}
     out = M._trait_qtls({"trait": "seed protein", "taxon": "Cajanus cajan"})

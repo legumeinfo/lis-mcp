@@ -7,8 +7,10 @@ resolves each one against the authority for that kind of ID, and reports a verdi
 ID. It is deterministic: no LLM judges anything here.
 
 Verdicts: FOUND, NOT FOUND, MISMATCH (a DOI that resolves to a different title than the
-one claimed), RETRACTED / EXPRESSION OF CONCERN (found, but flagged), and UNCHECKED (the
-lookup failed or no verifier exists for that kind — never read UNCHECKED as FOUND).
+one claimed), and UNCHECKED (the lookup failed or no verifier exists for that kind —
+never read UNCHECKED as FOUND). A DOI with a retraction, concern or correction notice
+keeps its verdict and carries a flag after it (pubstatus.describe: RETRACTED, EXPRESSION
+OF CONCERN, CORRECTED, UPDATED).
 """
 import asyncio
 import re
@@ -280,8 +282,9 @@ def verify_tools() -> list:
             "LIS gene IDs, LIS collection IDs, GCA_/GCF_ accessions. Pass the draft as "
             "text, or lists; citations as [{doi, title}] also catches a real DOI "
             "attached to the wrong paper. One verdict each: FOUND, NOT FOUND, "
-            "MISMATCH, RETRACTED or UNCHECKED. FOUND means the identifier exists, not "
-            "that it supports the claim. A gene ID is checked in legumemine, then in "
+            "MISMATCH or UNCHECKED; a DOI with a notice also carries a flag after its "
+            "verdict (RETRACTED, EXPRESSION OF CONCERN, CORRECTED). FOUND means the "
+            "identifier exists, not that it supports the claim. A gene ID is checked in legumemine, then in "
             "its species' genus mine, which can spell the same gene differently; NOT "
             "FOUND names the mines checked."),
         read_only=True, run=run,

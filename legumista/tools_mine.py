@@ -272,7 +272,8 @@ _MINE_URL = re.compile(r"^https?://[^/]+/([A-Za-z0-9_-]+mine)(?:/|$)", re.IGNORE
 # The catalog's per-taxon `resources` are curated for the web site and list 8 of the 10
 # live genus mines -- cajanusmine and lensmine answer /service/version but appear nowhere
 # in it. Trusting the catalog alone would therefore refuse two real mines (pigeonpea and
-# lentil, both with breeding data), so a name the catalog does not know is PROBED once
+# lentil: genes, proteins and gene families, though no QTLs), so a name the catalog does
+# not know is PROBED once
 # before being refused rather than being carried in a hardcoded list. A list would drift
 # silently in the refusing direction every time LIS adds a mine; a probe self-corrects,
 # and only ever runs on the miss path.
@@ -356,6 +357,21 @@ def _no_mine(taxon: str, mine: str) -> str:
             f"if any, is in the LIS Data Store — try lis_find(taxon={taxon!r}, type='qtl') "
             "(also 'gwas', 'markers', 'maps', 'annotations'), then lis_files for the "
             "files themselves.")
+
+
+_CLASS_NOUN = {"QTL": "QTL", "GWASResult": "GWAS", "GeneticMarker": "marker"}
+
+
+def _mine_lacks(taxon: str, mine: str, root: str) -> str:
+    """The honest answer for a genus whose mine exists but holds no `root` records:
+    neither 'no mine' (there is one) nor an outage."""
+    noun = _CLASS_NOUN.get(root, root)
+    kind = {"QTL": "qtl", "GWASResult": "gwas", "GeneticMarker": "markers"}.get(root, "")
+    return (f"{mine} holds no {noun} data (its data model has no {root} class), so this "
+            "is not an outage and retrying will not help. Data for "
+            f"{taxon}, if any, is in the LIS Data Store — try lis_find(taxon={taxon!r}"
+            + (f", type={kind!r}" if kind else "") + "), then lis_files for the files "
+            "themselves.")
 
 
 def _resolve_mine(args):
@@ -594,7 +610,11 @@ def _plan(args, root, require_taxon=False, genus_hint=""):
     if not mines:
         taxon = (args.get("taxon") or "").strip()
         if taxon and require_taxon:
-            return [], [], "", _no_mine(taxon, genus.lower() + "mine")
+            own = genus.lower() + "mine"
+            known = _known_mines()
+            if known is not None and (own in known or _mine_exists(own)):
+                return [], [], "", _mine_lacks(taxon, own, root)
+            return [], [], "", _no_mine(taxon, own)
         return [], [], "", (f"error: no LIS mine holds {root} data"
                             + (f" for {label}" if label else "") + ".")
     return mines, cons, label, None
@@ -2514,9 +2534,9 @@ _PER_GENE_NOTE = (
 # The breeding tools: genus mines only.
 _GENUS_ONLY_NOTE = (
     "Needs taxon: QTL, GWAS and marker data exist only in genus mines (arachismine, "
-    "glycinemine, phaseolusmine, vignamine). A species with no mine is reported as such; "
-    "its data, if any, is in the Data Store (lis_find). PARTIAL RESULTS means a mine "
-    "failed: unverified, not absent.")
+    "glycinemine, phaseolusmine, vignamine). Other genera, with a mine or without, are "
+    "reported as such; their data, if any, is in the Data Store (lis_find). PARTIAL "
+    "RESULTS means a mine failed: unverified, not absent.")
 # (after the first sentence, at the end) for each tool; the default is a per-gene tool.
 _GENE_NOTES = ((_TAXON_NOTE,), (_PER_GENE_NOTE,))
 _DESCRIPTION_NOTES = {
