@@ -40,7 +40,7 @@ TOOLSETS = ("public", "full")
 # update docs/marketplace-submission.md and the listings' test cases with it.
 PUBLIC_TOOLS = frozenset({
     # LIS Data Store
-    "lis_find", "lis_files", "lis_gene", "lis_synteny",
+    "lis_find", "lis_files", "lis_gene", "lis_gene_function", "lis_synteny",
     "extract_features", "jbrowse_link", "gcv_link",
     # LIS mines
     "mine_search", "mine_gene_description", "mine_gene_symbol", "mine_gene",

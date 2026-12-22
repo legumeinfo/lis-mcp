@@ -52,6 +52,12 @@ from .tools_catalog import (_survey, catalog_stamp, catalog_unavailable, control
                             looks_like_gene_name, match_collections, resolve_taxon)
 from .tools_native import MAX_CHARS, _cap, _get_bytes, _validate_url
 
+
+def curated_line(gene_id):
+    """tools_function.curated_line, imported late: tools_function imports tools_mine."""
+    from .tools_function import curated_line as line
+    return line(gene_id)
+
 MAX_RESULTS = int(os.environ.get("LEGUMISTA_LIS_MAX_RESULTS", "10"))
 BED_MAX_BYTES = int(os.environ.get("LEGUMISTA_LIS_BED_MAX_BYTES", str(64_000_000)))
 
@@ -1104,6 +1110,12 @@ def _gene(args) -> str:
     if gff:
         lines.append(f"  models: read_region(path='{_file_url(record, gff)}', "
                      f"region='{contig}:{region_lo}-{region_hi}')")
+    full_id = (gene_id if _QUALIFIED_GENE_RE.match(gene_id) else
+               f"{record.get('scientific_name_abbrev', '')}.{record['id'].rsplit('.', 1)[0]}"
+               f".{gene_id}")
+    curated = curated_line(full_id)
+    if curated:
+        lines.append(f"  {curated}")
     lines += _neighbour_lines(record, gff, bed, contig, gene_id)
     if record.get("publication_doi"):
         lines.append(f"  publication_doi: {record['publication_doi']}"

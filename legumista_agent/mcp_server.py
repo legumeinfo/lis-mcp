@@ -50,6 +50,7 @@ TITLES = {
     "lis_files": "LIS collection record and files",
     "lis_gene": "Look up an LIS gene",
     "lis_synteny": "Synteny between LIS assemblies",
+    "lis_gene_function": "Curated gene functions",
     "mine_gene": "Gene records in the LIS mines",
     "mine_gene_symbol": "Gene name to gene IDs",
     "mine_gene_family_members": "Gene family members",
@@ -196,6 +197,7 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
     from . import toolsets
     from .tools_browser import browser_tools
     from .tools_extract import extract_tools
+    from .tools_function import function_tools
     from .tools_lis import lis_tools
     from .tools_mine import mine_tools
     from .tools_native import native_tools
@@ -207,7 +209,8 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
         raise ValueError(f"unknown toolset {toolset!r}")
     allow_write = toolsets.writes(toolset)
     return toolsets.select(
-        native_tools(web_pages=toolset == "full") + lis_tools() + mine_tools()
+        native_tools(web_pages=toolset == "full") + lis_tools() + function_tools()
+        + mine_tools()
         + bio_tools(allow_write=allow_write) + extract_tools(allow_write=allow_write)
         + browser_tools() + report_tools(allow_report=allow_report) + verify_tools(),
         toolset)

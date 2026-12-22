@@ -356,6 +356,72 @@ def test_translate_within_an_assembly_by_locus(world):
         in text
 
 
+PZ = "glyma.Zh13.gnm2.ann1"
+BEDZ = "".join(f"glyma.Zh13.gnm2.Chr12\t{s}\t{e}\t{PZ}.{n}.1\t0\t+\t{PZ}.{n}\n"
+               for s, e, n in [(100, 300, "SoyZH13_12G008800"), (900, 1200, "SoyZH13_12G031100")])
+
+
+def _with_accession(world, monkeypatch, fail=""):
+    """Add another soybean accession and Glycine's pangene sets; LegumeMine is faked:
+    A is in pangene set pan1, whose Zh13 member is SoyZH13_12G008800; B is in none."""
+    doc = json.loads(open(C.CATALOG_PATH).read())
+    doc["collections"] += [
+        _ann("Zh13.gnm2.ann1.8VV3", "glyma", f"{DS}/Glycine/max/annotations/Zh13.gnm2.ann1.8VV3",
+             [{"n": f"{PZ}.8VV3.gene_models_main.bed.gz"}]),
+        {"path": "Glycine/GENUS/pangenes/Glycine.pan6.RLVN", "id": "Glycine.pan6.RLVN",
+         "type": "pangenes", "genus": "Glycine", "species": "GENUS", "base_url": DS,
+         "index_status": "known", "files": []}]
+    open(C.CATALOG_PATH, "w").write(json.dumps(doc))
+    C.reset()
+    real = L._fetch_gz_text
+    monkeypatch.setattr(L, "_fetch_gz_text", lambda url, limit=None: (
+        (BEDZ, None) if url.endswith(f"{PZ}.8VV3.gene_models_main.bed.gz") else real(url, limit)))
+    from legumista_agent import tools_mine as M
+    asked = []
+
+    def groups(ids, families=True, pangenes=True):
+        asked.append(sorted(ids))
+        return ({A.lower(): {"families": {}, "pangenes": {"Glycine.pan6.pan1"}}},
+                fail)
+
+    monkeypatch.setattr(M, "gene_groups", groups)
+    monkeypatch.setattr(M, "pangene_members", lambda sets, prefix="": (
+        {"Glycine.pan6.pan1": [f"{PZ}.SoyZH13_12G008800"]} if prefix == f"{PZ}." else {}, ""))
+    return asked
+
+
+def test_translate_across_accessions_goes_through_pangene_sets(world, monkeypatch):
+    """Names do not carry over between accessions (Wm82's Glyma.12G010000 is Zh13's
+    SoyZH13_12G008800), so what names and synonyms leave goes through the pangene sets."""
+    asked = _with_accession(world, monkeypatch)
+    sel = G.resolve({"ids": [A, Bg], "collection": "Wm82.gnm4.ann1.T8TQ",
+                     "translate_to": "Zh13.gnm2.ann1.8VV3"})
+    assert [g.id for g in sel.genes] == [f"{PZ}.SoyZH13_12G008800"]
+    text = sel.summary()
+    assert f"{A} -> {PZ}.SoyZH13_12G008800   [pangene set Glycine.pan6.pan1]" in text
+    assert (f"{Bg} -> (none)   [no match by name or synonym, nor through a pangene set]"
+            in text)
+    assert text.index(A + " ->") < text.index(Bg + " ->"), "mapping lost input order"
+    assert "same gene, not paralogs" in text
+    assert asked == [sorted([A, Bg])]
+
+
+def test_a_failed_pangene_lookup_is_not_checked_not_absent(world, monkeypatch):
+    _with_accession(world, monkeypatch, fail="error: legumemine request failed: timeout")
+    sel = G.resolve({"ids": [A], "collection": "Wm82.gnm4.ann1.T8TQ",
+                     "translate_to": "Zh13.gnm2.ann1.8VV3"})
+    assert sel.genes == [] and sel.incomplete
+    text = sel.summary()
+    assert "pangene lookup in legumemine failed" in text
+    assert "pangene sets NOT CHECKED" in text and "nor through" not in text
+
+
+def test_without_pangene_sets_no_mine_is_asked(world, monkeypatch):
+    from legumista_agent import tools_mine as M
+    monkeypatch.setattr(M, "gene_groups", lambda *a, **k: pytest.fail("asked the mine"))
+    G.resolve({"ids": [Bg, A], "translate_to": "Wm82.gnm2.ann1.RVB6"})
+
+
 def _fake_ncbi(world, monkeypatch, fail=False):
     """NCBI esummary for three genes: one on the fixture's Gm12 (the minus-strand span
     1,001-1,300, i.e. B), one on a sequence of another assembly, one with no location.

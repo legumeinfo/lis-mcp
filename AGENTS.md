@@ -40,6 +40,8 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
     on-disk cache, conditional GETs, and the background poller.
   - `webhook.py` — `POST /catalog/refresh`, authenticated with GitHub's HMAC scheme.
   - `tools_lis.py`, `tools_mine.py`, `tools_native.py`, `tools_pysam.py`.
+  - `tools_function.py` — `lis_gene_function`: the Gene Function Registry records the
+    catalog carries (`gene_functions`), with families and pangene sets from LegumeMine.
   - `_pysam_worker.py` — runs one htslib operation (a `samtools`/`bcftools` call, or a
     `read_region` reads) in a child process for `tools_pysam` (standalone:
     stdlib + pysam only).
@@ -47,6 +49,8 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
     non-public destinations on every connection, redirect hops included.
   - `genes.py` — gene selectors (`ids`, `region`, `family`, `translate_to`): a gene list
     by definition, resolved on every call; nothing is stored, so nothing needs a session.
+    `translate_to` goes by locus, name or synonym, LegumeMine's pangene sets, then gene
+    families.
   - `tools_extract.py` (`extract_features`), `tools_browser.py` (`jbrowse_link`, `gcv_link`),
     `tools_report.py` (`report_data_issue`, served only with `--allow-report` and a
     GitHub App; it authenticates only as that App).

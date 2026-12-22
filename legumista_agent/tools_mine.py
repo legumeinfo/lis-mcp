@@ -1055,12 +1055,33 @@ def _gene_expression(args) -> str:
         footer=_expression_footer, on_empty=_explain_empty(args, "expression values"))
 
 
+def _pangene_footer(rows) -> str:
+    sets = sorted({str(r[2]) for r in rows if len(r) > 2 and r[2]})
+    return (f"{count_phrase(len(sets), None, 'pangene set(s)')}: "
+            + ", ".join(sets[:5]) + ("…" if len(sets) > 5 else "")
+            + ". A pangene set holds one locus's genes across the annotations a genus's "
+            "pangenes were built from: the same gene in other accessions and annotation "
+            "versions, for moving an ID between them (a selector's translate_to does this "
+            "for one target annotation). It is not a gene family: paralogs at other loci "
+            "sit in other sets, and homologs across legumes are about='families'.")
+
+
+def _gene_pangenes(args) -> str:
+    return _execute(
+        args, "Pangene sets",
+        ["Gene.name", "Gene.assemblyVersion", "Gene.panGeneSets.primaryIdentifier",
+         "Gene.panGeneSets.genes.primaryIdentifier"],
+        _gene_constraints(args), footer=_pangene_footer,
+        on_empty=_explain_empty(args, "pangene sets"))
+
+
 _GENE_ASPECTS = {"families": _gene_families, "ontology": _gene_ontology,
-                 "proteins": _gene_proteins, "expression": _gene_expression}
+                 "proteins": _gene_proteins, "expression": _gene_expression,
+                 "pangenes": _gene_pangenes}
 
 
 def _mine_gene(args) -> str:
-    """One gene's records of one kind (`about`), from every mine that covers it: four
+    """One gene's records of one kind (`about`), from every mine that covers it: five
     views over the same lookup, so one tool, with the shared notes said once."""
     about = (args.get("about") or "").strip().lower()
     handler = _GENE_ASPECTS.get(about)
@@ -1070,6 +1091,77 @@ def _mine_gene(args) -> str:
     if about != "expression" and (args.get("source") or "").strip():
         return "error: 'source' (one expression study) applies only to about='expression'."
     return handler(args)
+
+
+# --- families and pangene sets, for lis_gene_function and translate_to -----------------
+# LegumeMine alone holds every genus's Legume.fam3 assignments and pangene sets (a genus
+# mine holds its own genus's at most), so these ask it alone, in batches of fully
+# qualified IDs small enough for a GET URL (200 drew HTTP 414).
+_GROUP_BATCH = 50
+LEGUME_FAMILY_PREFIX = "Legume.fam3."
+
+
+def _batched_rows(view, path, ids, extra=()):
+    """Rows of `view` for `ids` (ONE OF on `path`), batch by batch -> (rows, error)."""
+    rows = []
+    for i in range(0, len(ids), _GROUP_BATCH):
+        batch = ids[i:i + _GROUP_BATCH]
+        got, _cols, err = _run(MINE, _pathquery(view, [(path, "ONE OF", batch), *extra]),
+                               size=len(batch) * 400)
+        if err:
+            return rows, err
+        rows += got or []
+    return rows, ""
+
+
+def gene_groups(gene_ids, families=True, pangenes=True):
+    """Each gene's Legume.fam3 families and pangene sets, from LegumeMine.
+
+    -> ({gene ID lowercased: {"families": {id: description}, "pangenes": {id}}}, error).
+    A gene with neither is absent from the map; on error the map is partial."""
+    ids = sorted({str(g).strip() for g in gene_ids if str(g).strip()})
+    out = {}
+    if families:
+        rows, err = _batched_rows(
+            ["Gene.primaryIdentifier",
+             "Gene.geneFamilyAssignments.geneFamily.primaryIdentifier",
+             "Gene.geneFamilyAssignments.geneFamily.description"],
+            "Gene.primaryIdentifier", ids,
+            [("Gene.geneFamilyAssignments.geneFamily.primaryIdentifier", "LIKE",
+              LEGUME_FAMILY_PREFIX + "*")])
+        for gene, family, description in rows:
+            entry = out.setdefault(str(gene).lower(), {"families": {}, "pangenes": set()})
+            entry["families"][str(family)] = str(description or "")
+        if err:
+            return out, err
+    if pangenes:
+        rows, err = _batched_rows(["Gene.primaryIdentifier", "Gene.panGeneSets.primaryIdentifier"],
+                                  "Gene.primaryIdentifier", ids)
+        for gene, pangene in rows:
+            entry = out.setdefault(str(gene).lower(), {"families": {}, "pangenes": set()})
+            entry["pangenes"].add(str(pangene))
+        if err:
+            return out, err
+    return out, ""
+
+
+def lookup_genes(name):
+    """LegumeMine's gene IDs for a bare or qualified name -> (ids, error)."""
+    rows, _cols, err = _run(MINE, _pathquery(["Gene.primaryIdentifier"],
+                                             [("Gene", "LOOKUP", name)]), size=50)
+    return sorted({str(r[0]) for r in rows or [] if r and r[0]}), err or ""
+
+
+def pangene_members(set_ids, prefix=""):
+    """{pangene set: [member gene IDs]}, members limited to IDs starting `prefix` (an
+    annotation, '<abbrev>.<strain>.gnmN.annN.') when given -> (map, error)."""
+    extra = [("PanGeneSet.genes.primaryIdentifier", "LIKE", prefix + "*")] if prefix else []
+    rows, err = _batched_rows(["PanGeneSet.primaryIdentifier", "PanGeneSet.genes.primaryIdentifier"],
+                              "PanGeneSet.primaryIdentifier", sorted(set(set_ids)), extra)
+    out = {}
+    for pangene, gene in rows:
+        out.setdefault(str(pangene), []).append(str(gene))
+    return {k: sorted(v) for k, v in out.items()}, err
 
 
 def _abbrev_for_taxon(ctl, taxon: str) -> str:
@@ -1774,7 +1866,8 @@ _SEARCH_CAVEAT = (
     "columns). A match means the gene resembles one, not that its function is shown. Close "
     "paralogs share descriptions, so a description never settles which paralog a gene "
     "is. Only descriptions are "
-    "searched: letters inside a gene ID say nothing about function.")
+    "searched: letters inside a gene ID say nothing about function. Literature-curated "
+    "gene-trait records are lis_gene_function's.")
 _SEARCH_MIN = 3
 
 
@@ -2468,17 +2561,18 @@ def mine_tools() -> list:
             "One gene's mine records, by about: 'families' (legume.fam3 and legfed_v1_0 "
             "assignments, with family size and description), 'ontology' (GO and other "
             "terms: ID, name, ontology), 'proteins' (identifier, length in aa, molecular "
-            "weight) or 'expression' (values across samples, highest first, with sample, "
-            "study and the study's unit). Families hold paralogs: membership is homology, "
-            "not orthology. Each expression study carries one unit, set by how LIS "
-            "processed it, which can differ from the paper: compare values only within one "
+            "weight), 'expression' (values across samples, highest first, with sample, "
+            "study and the study's unit) or 'pangenes' (the same gene in the genus's other "
+            "accessions). Families hold paralogs: membership is homology, not orthology. Each expression study "
+            "carries one unit, set by how LIS processed it, which can differ from the paper: compare values only within one "
             "study ('source' restricts to one). For a protein's sequence, use lis_gene's "
             "read_region call.",
             {**_GENE_ARG,
              "about": {"type": "string",
-                       "enum": ["families", "ontology", "proteins", "expression"],
-                       "description": "Which records: families, ontology, proteins or "
-                                      "expression."},
+                       "enum": ["families", "ontology", "proteins", "expression",
+                                "pangenes"],
+                       "description": "Which records: families, ontology, proteins, "
+                                      "expression or pangenes."},
              **_ASSEMBLY_ARGS,
              "source": {"type": "string",
                         "description": "With about='expression': one expression study "
@@ -2497,7 +2591,8 @@ def mine_tools() -> list:
             "on one assembly only. A synonym is not a curated assignment: a gene "
             "reached by a synonym alone is shown with any symbol it carries under "
             "another name, so the two can be weighed. Longer symbols holding the name "
-            "as a part (GmPHT1-4 for GmPHT1) are listed apart.",
+            "as a part (GmPHT1-4 for GmPHT1) are listed apart. A curated symbol's whole "
+            "record (traits, confidence, references) is lis_gene_function's.",
             {"symbol": {"type": "string",
                         "description": "Gene symbol or other gene name, as written. "
                                        "Case-insensitive, exact."},
@@ -2537,7 +2632,7 @@ def mine_tools() -> list:
             "first. Descriptions only, never IDs: a gene name that no description "
             "holds as a whole word gets a pointer to mine_gene_symbol. Descriptions "
             "are transferred from homologs, so a hit is a candidate, and close "
-            "paralogs share them.",
+            "paralogs share them; literature-curated functions are lis_gene_function's.",
             {"query": {"type": "string",
                        "description": "Description text, matched case-insensitively as a "
                                       "substring. Use full "

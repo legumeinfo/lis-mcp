@@ -31,7 +31,8 @@
         "capabilities": [
           "Find legume genomes, annotations and other datasets in the LIS Data Store",
           "Look up legume genes by ID, name or symbol",
-          "Gene families, GO terms, proteins and expression from the LIS mines",
+          "Search literature-curated legume gene functions by trait, gene or gene family",
+          "Gene families, pangenes, GO terms, proteins and expression from the LIS mines",
           "QTL, GWAS associations and marker positions for legume traits",
           "Synteny between legume genome assemblies",
           "Read sequence or annotation from indexed genomics files at a locus",

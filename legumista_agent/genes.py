@@ -618,8 +618,83 @@ def _translate_by_locus(genes, tindex, genome, sel):
     return [tindex["genes"][g] for g in out]
 
 
+def _pangene_genus(source, target):
+    """The genus both annotations belong to, when the catalog has pangene sets for it."""
+    genus = source.get("genus")
+    ctl = controller()
+    if not genus or genus != target.get("genus") or ctl is None:
+        return ""
+    return genus if any(c.get("type") == "pangenes" and c.get("genus") == genus
+                        for c in ctl.collections) else ""
+
+
+def _translate_by_pangene(genes, target, tindex, sel):
+    """Map genes through LegumeMine's pangene sets: one locus across the genus's
+    annotations, so a gene's counterpart in another accession or annotation version.
+    Returns ({target gene: None}, genes left unmatched, whether the lookup ran); records
+    each mapped gene."""
+    from . import tools_mine         # late: tools_mine imports tools_lis, as this does
+
+    prefix = f"{target.get('scientific_name_abbrev')}.{target['id'].rsplit('.', 1)[0]}."
+    groups, err = tools_mine.gene_groups([g.id for g in genes], families=False)
+    sets = sorted({p for g in genes for p in groups.get(g.id.lower(), {}).get("pangenes", ())})
+    members = {}
+    if sets and not err:
+        members, err = tools_mine.pangene_members(sets, prefix)
+    if err:
+        sel.incomplete = True
+        sel.lines.append(f"pangene lookup in legumemine failed ({err.removeprefix('error: ')}):"
+                         " genes it would have mapped are NOT CHECKED, not absent")
+        return {}, list(genes), False
+    out, left = {}, []
+    for gene in genes:
+        own = sorted(groups.get(gene.id.lower(), {}).get("pangenes", ()))
+        hits = [tindex["alias"][m.lower()] for p in own for m in members.get(p, [])
+                if m.lower() in tindex["alias"]]
+        if hits:
+            for hit in hits:
+                out.setdefault(hit, None)
+            sel.mapping.append((gene.id, ", ".join(dict.fromkeys(hits)),
+                                f"pangene set {', '.join(own)}"))
+        else:
+            left.append(gene)
+    if out:
+        sel.lines.append("translated through pangene sets (legumemine): a pangene set holds "
+                         "one locus across the genus's annotations, so these are the same "
+                         "gene, not paralogs")
+    return out, left, True
+
+
+def _translate_by_families(genes, source, target, tindex, sel):
+    """Across species, through shared gene families: one-to-many. None if no family set
+    is published by both."""
+    for family_set in _FAMILY_SETS:
+        surl, serr = _load_families(source, family_set)
+        turl, terr = _load_families(target, family_set) if not serr else (None, serr)
+        if serr or terr:
+            continue
+        out = {}
+        for gene in genes:
+            families = _families_of(surl, gene.id)
+            members = [m for f in families for m in _family_members(turl, f)]
+            hits = [tindex["alias"][m.lower()] for m in members if m.lower() in tindex["alias"]]
+            for hit in hits:
+                out.setdefault(hit, None)
+            route = (f"{', '.join(families)} ({family_set})" if families
+                     else f"in no {family_set} family")
+            sel.mapping.append((gene.id, ", ".join(hits), route))
+        sel.lines.append(f"translated through {family_set} families: one-to-many, so a "
+                         "target gene can be a paralog, not an ortholog")
+        return out
+    return None
+
+
 def _translate(genes, source, target_spec, sel):
-    """Map genes from `source` to the annotation `target_spec`. Returns target genes."""
+    """Map genes from `source` to the annotation `target_spec`. Returns target genes.
+
+    Same assembly: by locus. Same species: by name or synonym file. Within a genus with
+    pangene sets, what those leave (or, across species, everything) goes through the
+    pangene sets. Across genera, and what pangenes leave, through gene families."""
     target, err = _annotation(target_spec)
     if target is None:
         sel.error = err
@@ -636,7 +711,13 @@ def _translate(genes, source, target_spec, sel):
     same_species = (source.get("scientific_name_abbrev")
                     and source.get("scientific_name_abbrev") == target.get(
                         "scientific_name_abbrev"))
-    out = {}
+    pangenes = bool(_pangene_genus(source, target))
+    out, first = {}, len(sel.mapping)
+    order = {g.id: i for i, g in enumerate(genes)}
+
+    def in_input_order():
+        sel.mapping[first:] = sorted(sel.mapping[first:], key=lambda m: order.get(m[0], 0))
+
     if same_species:
         # Within a species, gene names usually carry over between assemblies (soybean
         # gnm2 and gnm4 share Glyma.12G040000); the synonym files cover renames.
@@ -646,6 +727,7 @@ def _translate(genes, source, target_spec, sel):
         if sstatus == "ok":   # source current -> older name; a target may use the older one
             for old, current in ssyn.items():
                 back.setdefault(current.lower(), old)
+        unmatched = []
         for gene in genes:
             route, hit = "", None
             if tindex["alias"].get(gene.name.lower()):
@@ -667,33 +749,38 @@ def _translate(genes, source, target_spec, sel):
                 out.setdefault(hit, None)
                 sel.mapping.append((gene.id, hit, route))
             else:
-                sel.mapping.append((gene.id, "", "no match by name or synonym"))
+                unmatched.append(gene)
+        checked = False
+        if unmatched and pangenes:
+            found, unmatched, checked = _translate_by_pangene(unmatched, target, tindex, sel)
+            out.update(found)
+        for gene in unmatched:
+            sel.mapping.append((gene.id, "", "no match by name or synonym" + (
+                ", nor through a pangene set" if checked else
+                "; pangene sets NOT CHECKED" if pangenes else "")))
         if "failed" in (tstatus + sstatus):
             sel.incomplete = True
             sel.lines.append("a synonym file could not be read, so unmatched genes are "
                              "NOT CHECKED, not absent")
+        in_input_order()
         return [tindex["genes"][g] for g in out], target
-    # Across species, through shared gene families: one-to-many.
-    for family_set in _FAMILY_SETS:
-        surl, serr = _load_families(source, family_set)
-        turl, terr = _load_families(target, family_set) if not serr else (None, serr)
-        if serr or terr:
-            continue
-        for gene in genes:
-            families = _families_of(surl, gene.id)
-            members = [m for f in families for m in _family_members(turl, f)]
-            hits = [tindex["alias"][m.lower()] for m in members if m.lower() in tindex["alias"]]
-            for hit in hits:
-                out.setdefault(hit, None)
-            route = (f"{', '.join(families)} ({family_set})" if families
-                     else f"in no {family_set} family")
-            sel.mapping.append((gene.id, ", ".join(hits), route))
-        sel.lines.append(f"translated through {family_set} families: one-to-many, so a "
-                         "target gene can be a paralog, not an ortholog")
-        return [tindex["genes"][g] for g in out], target
-    sel.error = (f"error: no gene-family set is published by both {source['id']} and "
-                 f"{target['id']}, so they cannot be translated across species.")
-    return [], None
+    left = list(genes)
+    if pangenes:
+        out, left, _checked = _translate_by_pangene(left, target, tindex, sel)
+    if left:
+        found = _translate_by_families(left, source, target, tindex, sel)
+        if found is None and not out:
+            sel.error = (f"error: no gene-family set is published by both {source['id']} "
+                         f"and {target['id']}, so they cannot be translated across species.")
+            return [], None
+        if found is None:
+            for gene in left:
+                sel.mapping.append((gene.id, "", "in no shared pangene set, and no family "
+                                    "set is published by both annotations"))
+        else:
+            out.update(found)
+    in_input_order()
+    return [tindex["genes"][g] for g in out], target
 
 
 def _ambiguous_region(genome, candidates):
@@ -824,8 +911,10 @@ SELECTOR_SCHEMA = {
         "translate_to": {"type": "string",
                          "description": "Another annotation to move the selection to: "
                                         "by locus on the same assembly, by name or "
-                                        "synonym across assemblies, by gene family "
-                                        "across species (one-to-many: may be a paralog)."},
+                                        "synonym across assemblies, by pangene set "
+                                        "across accessions within a genus that has one, "
+                                        "else by gene family (one-to-many: may be a "
+                                        "paralog)."},
         "offset": {"type": "integer",
                    "description": "Genes to skip; the reply names the next offset."},
     },

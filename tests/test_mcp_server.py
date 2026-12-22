@@ -29,8 +29,9 @@ def _source_tools():
     from legumista_agent.tools_verify import verify_tools
     from legumista_agent.tools_browser import browser_tools
     from legumista_agent.tools_extract import extract_tools
+    from legumista_agent.tools_function import function_tools
     return {t.name: t
-            for t in (native_tools() + lis_tools()
+            for t in (native_tools() + lis_tools() + function_tools()
                       + mine_tools() + bio_tools() + extract_tools()
                       + browser_tools() + verify_tools())}
 
@@ -186,7 +187,8 @@ def test_only_lis_only_tools_are_closed_world():
     closed = {n for n, v in a.items()
               if _field(v, "open_world_hint", "openWorldHint") is False}
     mines = {n for n in a if n.startswith("mine_")}
-    assert closed == {"lis_find", "lis_files", "lis_synteny", "tabix_index"} | mines
+    assert closed == {"lis_find", "lis_files", "lis_synteny", "lis_gene_function",
+                      "tabix_index"} | mines
 
 
 def test_a_server_without_write_access_serves_only_tools_that_cannot_write(monkeypatch):

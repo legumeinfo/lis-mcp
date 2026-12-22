@@ -171,7 +171,7 @@ missing = {'lis_find','lis_files','lis_gene','samtools','bcftools','read_region'
 'ncbi_datasets','ncbi_entrez','read_paper',\
 'mine_gene','mine_gene_symbol',\
 'mine_gene_family_members','mine_trait',\
-'mine_marker_position','verify_ids','lis_synteny'} \
+'mine_marker_position','verify_ids','lis_synteny','lis_gene_function'} \
 - set(_HANDLERS); \
 assert not missing, missing; \
 print(len(_HANDLERS), 'tools served')"; \

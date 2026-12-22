@@ -50,6 +50,7 @@ nothing to find in the sources it names.
 | `lis_files` | Lists a collection's record and files, says which files can be read in part over the web, and lists every paper to cite along the collection's lineage. |
 | `lis_gene` | Gives a gene's position and description, with the calls that fetch its protein, CDS and neighbouring genes. Given a list of genes, it returns one row per gene. |
 | `lis_synteny` | Finds syntenic blocks and whole-genome alignments between two assemblies. |
+| `lis_gene_function` | Searches the Gene Function Registry: literature-curated gene–trait records (symbols, trait ontology terms, phenotype synopsis, confidence, references). Search by words, trait, gene or Legume.fam3 family. For a gene, it also lists the records on its pangene set (the same gene in other accessions) and on other genes of its family. Records below confidence 3 are counted but not shown. Family and pangene membership come from LegumeMine. |
 
 ## LIS InterMine
 
@@ -63,7 +64,7 @@ the mine, or mines, that hold it.
 | `mine_search` | Runs a mine's keyword search, as its search box does, with counts by category and organism. |
 | `mine_gene_description` | Finds genes or gene families whose description contains a phrase, such as a protein name. Descriptions are mostly assigned automatically from similar genes in other species, so a hit is a candidate. |
 | `mine_gene_symbol` | Turns a gene symbol, locus name or synonym into gene IDs. |
-| `mine_gene` | Lists one kind of a gene's records, chosen with `about`: its gene families, its GO and other ontology terms, its proteins (with length and molecular weight), or its expression across samples, highest first. |
+| `mine_gene` | Lists one kind of a gene's records, chosen with `about`: its gene families, its GO and other ontology terms, its proteins (with length and molecular weight), its expression across samples, highest first, or its pangene set (the same gene in the genus's other accessions and annotation versions). |
 | `mine_gene_family_members` | Finds a gene's homologs in other species through its gene family, optionally in one species only. Membership of the same family shows homology. It does not show orthology. |
 | `mine_trait` | Lists a trait's QTLs (with linkage group, LOD, R² and source study) and its GWAS associations (most significant first); `kind` picks one. |
 | `mine_marker_position` | Gives a marker's position on each assembly that carries it. |

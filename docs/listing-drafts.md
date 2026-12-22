@@ -31,7 +31,7 @@
 > Search the Legume Information System, NCBI and research literature for evidence about
 > legume genes, genomes and traits.
 
-**Description** (≤2,000 characters; about 1,450):
+**Description** (≤2,000 characters; about 1,520):
 
 > Legumista connects Claude to the Legume Information System (LIS), the community genomics
 > resource for soybean, peanut, common bean, cowpea, chickpea, Medicago, lupin and dozens
@@ -40,7 +40,9 @@
 > Ask what LIS holds for a species and get its genome assemblies, annotations, expression,
 > diversity, GWAS, QTL, marker and synteny datasets, each with its publication. Look up a
 > gene by ID, name or symbol and get its locus, description, neighbouring genes and
-> sequence. Explore gene families, GO terms, proteins and expression across legumes; find
+> sequence. Search the gene functions LIS curates from the literature, by trait, gene or
+> gene family, and see which homologs of a curated gene have records of their own.
+> Explore gene families, GO terms, proteins and expression across legumes; find
 > the QTLs and GWAS associations behind a trait; compare genomes through synteny; and
 > open genes in JBrowse or the Genome Context Viewer.
 >
@@ -94,17 +96,18 @@
 - **capabilities** (Codex; ≤20 strings of ≤120 characters), now in `plugin.json`:
   1. Find legume genomes, annotations and other datasets in the LIS Data Store
   2. Look up legume genes by ID, name or symbol
-  3. Gene families, GO terms, proteins and expression from the LIS mines
-  4. QTL, GWAS associations and marker positions for legume traits
-  5. Synteny between legume genome assemblies
-  6. Read sequence or annotation from indexed genomics files at a locus
-  7. Read-only samtools and bcftools on remote genomics files
-  8. Extract protein, CDS, mRNA and promoter sequences for gene lists
-  9. JBrowse and Genome Context Viewer links
-  10. Search the literature in OpenAlex, Crossref and Europe PMC
-  11. Read open-access papers and check retraction status
-  12. Search NCBI genomes, genes and sequencing runs
-  13. Verify DOIs, gene IDs and accessions before citing
+  3. Search literature-curated legume gene functions by trait, gene or gene family
+  4. Gene families, pangenes, GO terms, proteins and expression from the LIS mines
+  5. QTL, GWAS associations and marker positions for legume traits
+  6. Synteny between legume genome assemblies
+  7. Read sequence or annotation from indexed genomics files at a locus
+  8. Read-only samtools and bcftools on remote genomics files
+  9. Extract protein, CDS, mRNA and promoter sequences for gene lists
+  10. JBrowse and Genome Context Viewer links
+  11. Search the literature in OpenAlex, Crossref and Europe PMC
+  12. Read open-access papers and check retraction status
+  13. Search NCBI genomes, genes and sequencing runs
+  14. Verify DOIs, gene IDs and accessions before citing
 
 ### Test cases (`extensions.com.openai.review.test_cases` in `plugin.json`)
 
