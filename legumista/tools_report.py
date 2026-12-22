@@ -31,15 +31,16 @@ account; the App holds only the Issues permission and is installed only on the t
 repository. For each repository the server signs a short-lived JWT with the App's
 private key, exchanges it for an installation token narrowed to that one repository and
 `issues: write`, and reuses it until shortly before its one-hour expiry. GitHub
-publishes no official Python client, so this uses PyJWT for the signature and the same
-redirect-refusing HTTP code as everything else here; neither the key nor a token ever
-reaches a reply.
+publishes no official Python client, so this uses PyJWT for the signature, and GitHub
+API calls go through an opener that refuses every redirect (one would carry the
+Authorization header with it); neither the key nor a token ever reaches a reply.
 
 Configuration, never parameters: LEGUMISTA_GITHUB_APP_ID, LEGUMISTA_GITHUB_APP_KEY_FILE
 (the App's private key, PEM), optionally LEGUMISTA_GITHUB_APP_INSTALLATION_ID,
 LEGUMISTA_REPORT_REPOS (`service=owner/repo#label,...`), LEGUMISTA_METADATA_REPO and
-LEGUMISTA_REPORT_DAILY_LIMIT. The tool is registered only when the server runs with
---allow-report and an App is configured, so it fails closed like the refresh webhook.
+LEGUMISTA_REPORT_DAILY_LIMIT. The tool is served only in the full toolset, when the
+server runs with --allow-report and an App is configured, so it fails closed like the
+refresh webhook.
 """
 import asyncio
 import datetime
@@ -54,13 +55,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import config
+from . import config, tools_lis, tools_mine
 
-from . import tools_lis, tools_mine
 from .results import fail
 from .tool import Tool
 from .tools_catalog import catalog_stamp, controller
-from .tools_native import _get, _validate_url
+from .net import _get, _validate_url
 
 API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"

@@ -3,7 +3,8 @@
 
 One command, `legumista mcp`, which serves the legume-genomics toolset over the Model
 Context Protocol. There is no project, config file, or working directory to set up: the
-server is self-contained and the collection catalog ships with the package.
+server downloads the collection catalog at startup and caches it (or reads the file
+LEGUMISTA_CATALOG_PATH pins).
 
     legumista mcp                          # stdio, full toolset (writes)
     legumista mcp -t http --port 8000      # HTTP, public toolset (read-only)
@@ -74,8 +75,8 @@ def mcp(
     if root:
         os.environ["LEGUMISTA_HOME"] = os.path.abspath(root)
 
-    from legumista_agent import toolsets
-    from legumista_agent.mcp_server import serve
+    from legumista import toolsets
+    from legumista.mcp_server import serve
 
     try:
         toolset = toolsets.resolve(toolset, transport)

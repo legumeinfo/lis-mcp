@@ -11,9 +11,18 @@ Three rules live here so no tool has to re-derive them:
 3. A multi-source answer names its sources. `SourceReport` records which sources answered
    and which failed, so a partial answer is labelled partial.
 """
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Optional
+
+
+# Every tool result is cut to this many characters, and says so when it is.
+MAX_CHARS = int(os.environ.get("LEGUMISTA_TOOL_MAX_CHARS", "20000"))
+
+
+def _cap(text: str) -> str:
+    return text if len(text) <= MAX_CHARS else text[:MAX_CHARS] + f"\n… [truncated to {MAX_CHARS} chars]"
 
 
 @dataclass
@@ -21,7 +30,7 @@ class ToolOutput:
     """A tool result with an explicit status. Handlers may still return a bare `str`."""
     text: str
     is_error: bool = False
-    structured: Optional[dict] = None     # reserved for outputSchema-backed tools (V-03)
+    structured: Optional[dict] = None     # reserved for outputSchema-backed tools
 
 
 def fail(text: str) -> ToolOutput:
@@ -32,8 +41,8 @@ def fail(text: str) -> ToolOutput:
 
 # Prefixes the existing string-returning tools already use for failures:
 #   "error: ..."            every Python tool
-#   "[exit 1] ..."          tools_native._run_cli
-#   "[esearch exit 1] ..."  tools_native._cli_raw / _esearch
+#   "[exit 1] ..."          tools_ncbi._run_cli
+#   "[esearch exit 1] ..."  tools_ncbi._cli_raw / _esearch
 #   "[samtools error] ..."  tools_pysam._dispatch
 _LEGACY_ERROR = re.compile(r"^(error:|\[exit -?\d+\]|\[[\w.-]+ exit -?\d+\]|\[(samtools|bcftools) error\])")
 

@@ -37,12 +37,11 @@ import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
-import config
+from . import config, tools_lis, toolsets
 
-from . import tools_lis, toolsets
 from .results import count_phrase
 from .tools_catalog import catalog_stamp, catalog_unavailable, controller
-from .tools_native import _get, _get_bytes, _validate_url
+from .net import _get, _get_bytes, _validate_url
 
 MAX_GENES = int(os.environ.get("LEGUMISTA_SELECTOR_MAX", "200"))
 FAMILY_CACHE_FILES = int(os.environ.get("LEGUMISTA_FAMILY_CACHE_MAX", "64"))
@@ -633,7 +632,7 @@ def _translate_by_pangene(genes, target, tindex, sel):
     annotations, so a gene's counterpart in another accession or annotation version.
     Returns ({target gene: None}, genes left unmatched, whether the lookup ran); records
     each mapped gene."""
-    from . import tools_mine         # late: tools_mine imports tools_lis, as this does
+    from . import tools_mine         # late: only translation through pangene sets needs it
 
     prefix = f"{target.get('scientific_name_abbrev')}.{target['id'].rsplit('.', 1)[0]}."
     groups, err = tools_mine.gene_groups([g.id for g in genes], families=False)

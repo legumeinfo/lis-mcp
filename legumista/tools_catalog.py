@@ -12,8 +12,10 @@ per-collection metadata. Beyond making discovery instant, a resident catalog can
 answer what crawling structurally cannot: *absence* has no link to follow, so
 "which species lack expression data" is only answerable from a complete catalog.
 
-The tools here are the whole-store half — coverage, co-availability, provenance —
-while `tools_lis.py` addresses individual collections and genes.
+The helpers here are the whole-store half — the catalog's lifecycle, taxon resolution,
+and the coverage and co-availability views (`_survey`, the catalog map) that `lis_find`
+answers with — while `tools_lis.py` registers the `lis_*` tools and addresses individual
+collections and genes.
 
 **We use DSCensor's own data structures rather than its HTTP API.** The catalog is
 DSCensor's format, so `dscensor.catalog.CatalogController` is the authoritative
@@ -54,8 +56,8 @@ import sys
 import threading
 from dataclasses import dataclass, field
 
-from . import catalog_source, toolsets
-from .tools_native import _cap
+from . import catalog_source
+from .results import _cap
 
 # A pinned catalog is operator configuration, so it comes from the environment and is
 # fixed when the server starts. It used to be discovered — a `catalog.json` in the working

@@ -16,7 +16,7 @@ for why in-process rather than over DSCensor's HTTP API).
 listings, no README/CHECKSUM/MANIFEST fetches, no HEAD probes. Discovery is a dict
 lookup.
 
-Two file reads over http(s) remain, and they are deliberate -- they are *data*, not
+Some file reads over http(s) remain, and they are deliberate -- they are *data*, not
 metadata endpoints, and no catalog can carry them:
 
 * ``gene_models_main.bed.gz`` -- gene coordinates. `lis_gene`'s whole job is turning a
@@ -29,13 +29,17 @@ metadata endpoints, and no catalog can carry them:
 * ``gene_models_main.gff3.gz`` -- one indexed region per gene, read through an htslib
   worker, for the gene's true span (the BED's coding extent leaves out the UTRs) and the
   description in its ``Note``.
+* the annotation's indexed protein FASTA -- protein lengths for a `lis_gene` selector
+  listing, read through the same htslib worker.
+* the pairwise synteny GFF3s -- `lis_synteny`'s blocks; they carry no index, so each is
+  fetched whole and filtered in memory.
 
-Curated gene *symbols* used to be a third such read; they are now carried in the
+Curated gene *symbols* used to be another such read; they are now carried in the
 catalog itself, so ``GmNARK`` resolves without touching the network at all.
 
-Design, unchanged: these tools **resolve, they do not retrieve**. They return URLs and
-sequence names that `read_region`, `bcftools` and `samtools` read, and
-DOIs that `read_paper` follows.
+Design: beyond the reads above, these tools **resolve rather than retrieve**. They return
+URLs and sequence names that `read_region`, `bcftools` and `samtools` read, and DOIs
+that `read_paper` follows.
 """
 import asyncio
 import gzip
@@ -46,15 +50,16 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from . import toolsets
-from .results import count_phrase, fail
+from .net import _get_bytes, _validate_url
+from .results import MAX_CHARS, _cap, count_phrase, fail
 from .tool import Tool
 from .tools_catalog import (_survey, catalog_stamp, catalog_unavailable, controller,
                             looks_like_gene_name, match_collections, resolve_taxon)
-from .tools_native import MAX_CHARS, _cap, _get_bytes, _validate_url
 
 
 def curated_line(gene_id):
-    """tools_function.curated_line, imported late: tools_function imports tools_mine."""
+    """tools_function.curated_line, imported late so that importing tools_lis does not
+    load the mine tools."""
     from .tools_function import curated_line as line
     return line(gene_id)
 
@@ -323,7 +328,7 @@ def _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where) -> 
         match = resolve_taxon(raw_query, ctl)
         if match.ok:
             sp = "" if match.species == "GENUS" else match.species
-            listing = _find_resolved(ctl, match.genus, sp, ctype, "", limit)
+            listing = _find_resolved(ctl, match.genus, sp, ctype, limit)
             return (miss + f" {raw_query!r} names a taxon, {match.genus} {sp}".rstrip()
                     + "; pass it as 'taxon'. Its listing:\n" + listing)
     if _GENE_LIKE_RE.search(raw_query) or _QUALIFIED_GENE_RE.match(raw_query):
@@ -335,24 +340,17 @@ def _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where) -> 
     return f"{miss} {stamp}"
 
 
-def _find_resolved(ctl, genus, species, ctype, query, limit) -> str:
+def _find_resolved(ctl, genus, species, ctype, limit) -> str:
+    """The listing for a taxon `_search_miss` recognised in a query: a genus's species,
+    or one species' collections."""
     stamp = catalog_stamp(ctl)
-    if query:
-        return _search(ctl, genus, species, ctype, query, limit)
-
-    if not genus:
-        genera = sorted({c["genus"] for c in ctl.collections})
-        return (f"{len(genera)} genera in the LIS Data Store (pass one as 'genus', or a "
-                "full 'taxon' like 'Glycine max'):\n  " + ", ".join(genera)
-                + f"\n{stamp}")
-
     if not species:
         specs = sorted({c["species"] for c in ctl.collections if c["genus"] == genus})
         if not specs:
             return f"no collections for genus {genus!r} in the catalog. {stamp}"
         return (f"{genus}: {len(specs)} species/collection group(s):\n  "
                 + ", ".join(specs)
-                + "\n\nPass one as 'species' to see its data types."
+                + "\n\nPass one as taxon='<Genus> <species>' to see its data types."
                 + f"\n{stamp}")
 
     scoped = [c for c in ctl.collections
@@ -1040,7 +1038,8 @@ def _gene(args) -> str:
         return (f"error: {record['id']} publishes no gene_models_main.bed.gz, so gene "
                 "lookup is unavailable for this collection.")
 
-    # The only remaining data read: gene coordinates live in this file and nowhere else.
+    # Gene coordinates live in this file and nowhere else; the synonym and GFF3 reads
+    # below build on it.
     bed, err = _fetch_gz_text(_file_url(record, bed_name))
     if err:
         return f"error: could not read {bed_name}: {err}"

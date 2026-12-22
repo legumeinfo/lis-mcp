@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from legumista_agent import tools_catalog as C
-from legumista_agent import tools_lis as L
+from legumista import tools_catalog as C
+from legumista import tools_lis as L
 
 # Honour the same source-checkout override the module uses at runtime, so these
 # tests run against a dscensor working tree without installing it (and its
@@ -120,7 +120,7 @@ def catalog(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "CATALOG_PATH", str(path))
     # Answer "no notices" for any DOI status check by default, so no test depends on the
     # network guard's STATUS UNKNOWN text. Tests about flags override this.
-    from legumista_agent import pubstatus
+    from legumista import pubstatus
     monkeypatch.setattr(pubstatus, "check_doi",
                         lambda doi: {"status": "ok", "notices": [], "checked": "crossref"})
     C.reset()
@@ -144,7 +144,7 @@ def _survey(**kw):
 def test_lis_find_is_the_one_discovery_tool():
     """lis_survey merged into lis_find, and lis_lineage into lis_files: one entry point
     to the catalog, and genus/species gave way to taxon, which takes a genus alone."""
-    from legumista_agent.tools_lis import lis_tools
+    from legumista.tools_lis import lis_tools
     tools = {t.name: t for t in lis_tools()}
     assert "lis_survey" not in tools and "lis_lineage" not in tools
     props = tools["lis_find"].parameters["properties"]
@@ -156,7 +156,7 @@ def test_without_a_catalog_the_tools_explain_rather_than_fail(no_catalog):
     """A missing catalog is a configuration state, not an error. The message must say
     how to fix it — and since the catalog is now downloaded rather than built locally,
     the fix is the URL and the cache, not a `populate-catalog` invocation."""
-    from legumista_agent import catalog_source as _S
+    from legumista import catalog_source as _S
     out = _survey()
     assert "no LIS catalog is loaded" in out
     assert _S.catalog_url() in out, "must name the URL it would have fetched"
@@ -208,7 +208,7 @@ def test_loading_is_attempted_once(catalog, monkeypatch):
 def test_every_answer_names_the_catalog_that_produced_it(catalog):
     """A cached catalog is only as good as its last build, so staleness has to be
     visible at the point of use rather than discovered later."""
-    from legumista_agent.tools_lis import _files
+    from legumista.tools_lis import _files
     for out in (_survey(), _survey(taxon="Glycine max"),
                 _files({"collection": "Wm82.gnm4.ann1.T8TQ"})):
         assert "catalog built 2026-09-08T12:00:00Z" in out
@@ -266,7 +266,7 @@ def test_survey_resolves_common_names_and_abbreviations(catalog):
 
 # --- what to cite: lis_files, from the catalog alone -----------------------------------
 def _cite(collection):
-    from legumista_agent.tools_lis import _files
+    from legumista.tools_lis import _files
     out = _files({"collection": collection})
     lines = out.splitlines()
     start = next((i for i, line in enumerate(lines) if line.startswith("to cite")), None)
@@ -297,7 +297,7 @@ def test_files_says_when_the_collection_has_no_publication_of_its_own(catalog):
     child.pop("publication_doi", None)
     open(C.CATALOG_PATH, "w").write(json.dumps(doc))
     C.reset()
-    from legumista_agent.tools_lis import _files
+    from legumista.tools_lis import _files
     out = _files({"collection": child["id"]})
     assert "records no publication of its own; its sources' are under 'to cite'" in out
     block = _cite(child["id"])
@@ -308,7 +308,7 @@ def test_files_says_when_the_collection_has_no_publication_of_its_own(catalog):
 def test_what_to_cite_never_makes_a_request(catalog, monkeypatch):
     """The catalog records no retraction status, and a live check per DOI would slow
     every lis_files call: status is verify_ids' and read_paper's job."""
-    from legumista_agent import pubstatus
+    from legumista import pubstatus
     monkeypatch.setattr(pubstatus, "check_doi",
                         lambda doi: (_ for _ in ()).throw(AssertionError("no live check")))
     assert _cite("Wm82.gnm4.ann1.T8TQ")
@@ -317,7 +317,7 @@ def test_what_to_cite_never_makes_a_request(catalog, monkeypatch):
 # --- shared plumbing with tools_lis ---------------------------------------------------
 def test_tools_lis_reads_through_this_controller(catalog):
     """tools_lis and tools_catalog must share one loaded catalog, not two."""
-    from legumista_agent import tools_lis as L
+    from legumista import tools_lis as L
 
     out = L._files({"collection": "Glycine/max/annotations/Wm82.gnm4.ann1.T8TQ"})
     assert "2 data file(s)" in out
@@ -327,7 +327,7 @@ def test_tools_lis_reads_through_this_controller(catalog):
 def test_catalog_absence_disables_lis_tools_too(no_catalog):
     """There is no live fallback any more: without a catalog the lis_* tools say so
     rather than silently reaching for the network."""
-    from legumista_agent import tools_lis as L
+    from legumista import tools_lis as L
 
     assert "no LIS catalog is loaded" in L._find({})
     assert "no LIS catalog is loaded" in L._files({"collection": "a/b/c/d"})
@@ -383,14 +383,14 @@ def test_map_stays_small_enough_to_be_resident(catalog):
 
 
 def test_full_instructions_include_the_map_when_a_catalog_is_loaded(catalog):
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     assert "LIS Data Store map" in (build_server(toolset="full").instructions or "")
 
 
 def test_public_instructions_omit_the_map_and_point_to_lis_find(catalog):
     """The public toolset leaves the map to lis_find, which every client reaches."""
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     text = build_server(toolset="public").instructions or ""
     assert "LIS Data Store map" not in text
@@ -398,7 +398,7 @@ def test_public_instructions_omit_the_map_and_point_to_lis_find(catalog):
 
 
 def test_server_instructions_omit_the_map_without_a_catalog(no_catalog):
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     assert "LIS Data Store map" not in (build_server().instructions or "")
 
@@ -407,7 +407,7 @@ def test_server_instructions_omit_the_map_without_a_catalog(no_catalog):
 # The catalog is downloaded rather than vendored, so reloading a running server is a real
 # operation with a real failure mode: a bad publish must not take the tools down. These
 # drive the whole path — stub network, real cache file, real CatalogController swap.
-from legumista_agent import catalog_source as S  # noqa: E402
+from legumista import catalog_source as S  # noqa: E402
 
 
 class _Resp:
@@ -496,7 +496,7 @@ def test_a_catalog_json_in_the_working_directory_does_not_pin(unpinned, tmp_path
 def test_the_pin_is_read_from_the_environment_once_at_import(tmp_path):
     root = Path(__file__).resolve().parent.parent
     (tmp_path / "catalog.json").write_text("{}", encoding="utf-8")
-    code = "from legumista_agent import tools_catalog as C; print(C.CATALOG_PATH)"
+    code = "from legumista import tools_catalog as C; print(C.CATALOG_PATH)"
 
     def pinned(**env):
         base = {k: v for k, v in os.environ.items() if k != "LEGUMISTA_CATALOG_PATH"}

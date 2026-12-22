@@ -1,8 +1,8 @@
 """verify_ids — extraction and per-kind verdicts, fully offline (every lookup stubbed)."""
 from types import SimpleNamespace
 
-from legumista_agent import pubstatus, tools_catalog, tools_mine
-from legumista_agent import tools_verify as V
+from legumista import pubstatus, tools_catalog, tools_mine
+from legumista import tools_verify as V
 
 DRAFT = """Soybean NARK (glyma.Wm82.gnm4.ann1.Glyma.12G040000) was described by
 Searle et al. (doi:10.1126/science.1077937). See Wm82.gnm4.ann1.T8TQ and GCF_000004515.6.
@@ -141,6 +141,15 @@ def test_dois_in_markdown_and_prose_are_extracted_whole_and_nothing_more():
     assert V.extract_ids(text)["dois"] == [
         "10.1093/plphys/kiad999999", "10.1111/pbi.12216", "10.1000/xyz.1",
         "10.1016/s0014-5793(01)03313-0", "10.1128/aem.02567-10"]
+
+
+def test_a_doi_passed_as_a_link_is_checked_as_the_doi(monkeypatch):
+    """The `dois` description accepts https://doi.org/ links; Crossref takes bare DOIs."""
+    seen = []
+    monkeypatch.setattr(V, "verify_doi", lambda d, title="": (seen.append((d, title)), ("FOUND", d))[1])
+    V._verify({"dois": ["https://doi.org/10.1093/nar/gkab1000", "doi:10.1/A"],
+               "citations": [{"doi": "http://dx.doi.org/10.1/B", "title": "T"}]})
+    assert seen == [("10.1093/nar/gkab1000", ""), ("10.1/A", ""), ("10.1/b", "T")]
 
 
 def test_a_doi_outside_the_prose_pattern_can_still_be_passed_explicitly(monkeypatch):

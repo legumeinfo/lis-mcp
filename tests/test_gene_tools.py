@@ -23,13 +23,13 @@ import pytest
 
 pysam = pytest.importorskip("pysam")
 
-import config  # noqa: E402
-from legumista_agent import genes as G  # noqa: E402
-from legumista_agent import tools_browser as B  # noqa: E402
-from legumista_agent import tools_catalog as C  # noqa: E402
-from legumista_agent import tools_extract as X  # noqa: E402
-from legumista_agent import tools_lis as L  # noqa: E402
-from legumista_agent.results import coerce  # noqa: E402
+from legumista import config  # noqa: E402
+from legumista import genes as G  # noqa: E402
+from legumista import tools_browser as B  # noqa: E402
+from legumista import tools_catalog as C  # noqa: E402
+from legumista import tools_extract as X  # noqa: E402
+from legumista import tools_lis as L  # noqa: E402
+from legumista.results import coerce  # noqa: E402
 
 if C.DSCENSOR_PATH and C.DSCENSOR_PATH not in sys.path:
     sys.path.insert(0, C.DSCENSOR_PATH)
@@ -376,7 +376,7 @@ def _with_accession(world, monkeypatch, fail=""):
     real = L._fetch_gz_text
     monkeypatch.setattr(L, "_fetch_gz_text", lambda url, limit=None: (
         (BEDZ, None) if url.endswith(f"{PZ}.8VV3.gene_models_main.bed.gz") else real(url, limit)))
-    from legumista_agent import tools_mine as M
+    from legumista import tools_mine as M
     asked = []
 
     def groups(ids, families=True, pangenes=True):
@@ -417,7 +417,7 @@ def test_a_failed_pangene_lookup_is_not_checked_not_absent(world, monkeypatch):
 
 
 def test_without_pangene_sets_no_mine_is_asked(world, monkeypatch):
-    from legumista_agent import tools_mine as M
+    from legumista import tools_mine as M
     monkeypatch.setattr(M, "gene_groups", lambda *a, **k: pytest.fail("asked the mine"))
     G.resolve({"ids": [Bg, A], "translate_to": "Wm82.gnm2.ann1.RVB6"})
 
@@ -712,7 +712,8 @@ GENE_TRACK = f"{P4}.T8TQ.gene_models_main.gff3"
 @pytest.fixture
 def placed(world):
     """The fixture catalog as populate-catalog writes it once it records placements
-    (JBROWSE_IDS_IN_CATALOG.md): two instances up, one unavailable at build time."""
+    (the schema in tools_browser's docstring): two instances up, one unavailable at
+    build time."""
     doc = json.loads(open(C.CATALOG_PATH).read())
     doc["jbrowse_instances"] = {
         "all-genera": {"url": AG, "status": "ok", "fetched_at": "2026-10-05T12:00:00Z"},
@@ -1048,7 +1049,7 @@ def test_a_gene_is_placed_on_its_strains_other_annotations(world):
     """mine_gene_symbol finds a gene on one annotation (a synonym on gnm2, say); the same
     gene on the strain's other annotations is reported, by lis_gene's own translation,
     so 'found on gnm2' is never read as 'absent from gnm4'."""
-    from legumista_agent import tools_mine as M
+    from legumista import tools_mine as M
     found, notes = M._other_annotations("glyma.Wm82.gnm2.ann1.Glyma.12G040000")
     assert (("Wm82.gnm4.ann1.T8TQ", f"{P4}.Glyma.12G040000", "same gene name") in found)
     assert not any(ann.startswith("Wm82.gnm2.") for ann, _h, _r in found)

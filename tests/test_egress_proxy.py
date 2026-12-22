@@ -10,8 +10,8 @@ import threading
 
 import pytest
 
-from legumista_agent import egress_proxy as E
-from legumista_agent import tools_native as N
+from legumista import egress_proxy as E
+from legumista import net as N
 
 PUBLIC, PRIVATE = "93.184.216.34", "169.254.169.254"
 

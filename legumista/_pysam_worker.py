@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run ONE samtools/bcftools dispatch in a child process, for tools_pysam.
+"""Run ONE htslib operation (a samtools/bcftools dispatch or a direct read) in a child
+process, for tools_pysam and tools_extract.
 
     python -P _pysam_worker.py <request.json>       # result: one JSON object on stdout
 
@@ -20,7 +21,7 @@ to the RLIMIT_FSIZE below, so a result file could be cut short by the very limit
 reporting. File descriptor 1 itself is pointed at a scratch file for the dispatch, which
 also recovers output from subcommands that bypass pysam's capture (samtools fasta/fastq).
 
-Every htslib read runs here, the read-only helpers included, so all of htslib's network
+Every htslib read runs here, `read_region`'s included, so all of htslib's network
 traffic leaves through the egress proxy named in this process's environment
 (egress_proxy.child_env) and all of it is bounded by the parent's timeout.
 

@@ -23,7 +23,7 @@ the [README](../README.md)). Run your own if you want to:
   raises the Entrez rate limit from 3 to 10 requests a second. The container image
   includes both.
 
-Without the catalog or DSCensor, the six `lis_*` tools say that the catalog is
+Without the catalog or DSCensor, the `lis_*` tools say that the catalog is
 unavailable and name the URL they tried. The other tools still work, and `verify_ids`
 marks collection IDs as unchecked.
 
@@ -83,8 +83,8 @@ that every client shares one workspace: anyone who can reach the server can read
 replace the others' files.
 
 The instructions the server sends name only the tools it serves. Where a tool is not
-served, such as the literature tools in a trimmed toolset, they tell the model what to
-carry to the client's other connectors instead.
+served, such as an NCBI tool on a server without NCBI's programs, they tell the model
+what to carry to the client's other connectors instead.
 
 ## Run it as a service
 

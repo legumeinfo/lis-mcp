@@ -3,12 +3,14 @@
 
 Complements `tools_lis.py` (the Data Store). The Data Store serves *files*; a mine serves
 *curated relationships* — gene families, ontology annotations, protein records, expression
-values. Notably `geneFamilyAssignments` is queryable here while the Data Store ships it as
-an unindexed `.gfa.tsv.gz` that no tool can read.
+values. Notably `geneFamilyAssignments` is queryable here by gene across every genome,
+while the Data Store ships it per annotation as a `.gfa.tsv.gz` that only the gene
+selector's family form reads (whole, one annotation at a time).
 
 **One tool per biologist question, not one tool per data class.** The mine's model has ~91
 classes; exposing a general query builder would push InterMine's failure modes onto the
-model. Each tool below owns a single tested PathQuery, so the traps are handled once:
+model. Each tool (or each `about`/`kind` of one) owns tested PathQueries, so the traps
+are handled once:
 
 1. **Silent empty results.** InterMine answers HTTP *200* with `results: []` and puts the
    real reason in `wasSuccessful`/`error` — e.g. an under-specified template returns
@@ -52,9 +54,9 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from xml.sax.saxutils import escape, quoteattr
 
 from . import tools_catalog
-from .results import count_phrase
+from .net import _get, _validate_url
+from .results import MAX_CHARS, _cap, count_phrase
 from .tool import Tool
-from .tools_native import MAX_CHARS, _cap, _get, _validate_url
 
 MINES_BASE = os.environ.get("LEGUMISTA_LIS_MINES_BASE",
                             "https://mines.legumeinfo.org").rstrip("/")
@@ -99,9 +101,10 @@ def _url(mine: str, xml: str, fmt: str, size: int = None, start: int = 0) -> str
 
 # --- response cache --------------------------------------------------------------------
 # A mine answer is deterministic for the life of a request: the same PathQuery at the same
-# size returns the same rows. An agent working one gene re-issues them anyway — asking for
-# a gene's family members re-derives the gene->family mapping `mine_gene` (about='families')
-# just fetched — so identical queries are collapsed to one round trip.
+# size returns the same rows. An agent working one gene re-issues them anyway (the
+# existence check `_gene_presence` runs on every empty per-gene reply and in verify_ids),
+# so identical queries are collapsed to one round trip. Merged multi-mine results have
+# their own cache (`_merged_result`).
 #
 # ONLY successes are cached. Caching an error would turn a transient outage into a
 # permanent one for this process, and the "retry later" advice we hand back would be a lie.
@@ -180,8 +183,8 @@ def _fetch(mine: str, xml: str, size: int, start: int = 0):
         return None, None, f"error: {mine} returned an unexpected (non-JSON) response."
     if not doc.get("wasSuccessful", False):
         detail = str(doc.get("error") or "no reason given").strip()
-        hint = ("  The mine's query service is failing, not your query — try another mine "
-                "via 'mine', or retry later." if "Service failed" in detail else "")
+        hint = ("  The mine's query service is failing, not your query: retry later."
+                if "Service failed" in detail else "")
         return None, None, f"error: {mine} rejected the query: {detail}{hint}"
     return doc.get("results", []), _columns(doc.get("columnHeaders", [])), None
 
@@ -355,12 +358,10 @@ def _no_mine(taxon: str, mine: str) -> str:
             "files themselves.")
 
 
-def _resolve_mine(args, require_taxon=False):
-    """Pick the mine from `taxon`/`genus`.
-
-    `require_taxon` is set by the breeding tools because QTL/GWAS/marker/map classes exist
-    ONLY in the per-species mines — legumemine has no such classes, so defaulting there
-    would raise a model error rather than return an honest empty result."""
+def _resolve_mine(args):
+    """Pick one mine for `taxon`/`genus`: the genus's own mine, or MINE with no taxon.
+    Used by verify_ids (tools_verify._genus_mine); the mine tools route through `_plan`,
+    which asks legumemine and the genus mine together."""
     taxon = (args.get("taxon") or args.get("genus") or "").strip()
     if taxon:
         match = tools_catalog.resolve_taxon(taxon)
@@ -375,10 +376,6 @@ def _resolve_mine(args, require_taxon=False):
                 return None, match.problem()
             return None, _no_mine(taxon, mine)
         return mine, None
-    if require_taxon:
-        return None, ("error: missing 'taxon' — QTL/GWAS/marker data lives only in the "
-                      "per-species mines (legumemine has none of it), so name the species, "
-                      "e.g. taxon='Glycine max' or taxon='Phaseolus vulgaris'.")
     return MINE, None
 
 
@@ -972,7 +969,7 @@ def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
     return out
 
 
-# --- the four tools -------------------------------------------------------------------
+# --- mine_gene: one view per `about` -------------------------------------------------
 def _gene_proteins(args) -> str:
     return _execute(
         args, "Proteins",
@@ -2192,7 +2189,7 @@ def _trait_candidates(query, items):
 
 
 def _trait_miss(root, title, unit):
-    """on_empty hook for the trait tools: the miss, then the mine's trait vocabulary --
+    """on_empty hook for mine_trait's QTL and GWAS queries: the miss, then the mine's trait vocabulary --
     the names that share a word with the query, and the most common names, since the
     mine's name for a trait is often a short form that shares no word with it."""
     def hook(mine, subject):
@@ -2319,7 +2316,7 @@ def _linkage_group_placement(args):
 
 def _trait_qtls(args) -> str:
     """Trait -> QTLs, with each linkage group placed on chromosomes by its QTLs' markers.
-    Per-species mine only (see _resolve_mine)."""
+    Per-species mine only (see _plan's require_taxon)."""
     return _execute(
         args, "QTLs",
         ["QTL.trait.name", "QTL.name", "QTL.linkageGroup.name", "QTL.lod",

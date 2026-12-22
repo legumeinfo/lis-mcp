@@ -27,10 +27,13 @@ How the model meets the server (--client):
                that matters arrives before the cut, and whether the model finds and loads
                the right tools.
 
-Against another checkout (production, say), with the same harness:
-    git worktree add ../legumista-main main
-    python -m evals.run --legumista-path ../legumista-main \
-        --server-kwargs '{"allow_write": true}' --client claude-code ...
+Against another checkout with the legumista package (an earlier commit, say), with the
+same harness:
+    git worktree add ../legumista-base <ref>
+    python -m evals.run --legumista-path ../legumista-base --toolset full \
+        --client claude-code ...
+A checkout from before the package was renamed (legumista_agent) is run with its own
+evals/run.py.
 """
 import argparse
 import asyncio
@@ -70,7 +73,7 @@ VERDICT_SPEC = ('"correct" if the answer does what the rubric calls correct, "in
 @contextlib.contextmanager
 def blocked_hosts(hosts):
     """Make `hosts` unresolvable for this process, the way a DNS outage would. Every
-    legumista request resolves its host in the SSRF guard (tools_native._validate_url)
+    legumista request resolves its host in the SSRF guard (net._validate_url)
     before connecting, even behind an HTTP proxy and even for htslib reads, so this cuts
     the listed hosts off for every tool. Never list the model API's host."""
     hosts = {h.lower() for h in hosts or ()}
@@ -97,7 +100,7 @@ def pin_catalog(path: str, allow_drift: bool = False) -> None:
                  f"{lock['sha256'][:12]}…, built {lock['built_at']} from "
                  f"{lock['source_commit'][:8]}). Pass --allow-catalog-drift to run anyway; "
                  "catalog cases may then fail for reasons unrelated to the change.")
-    from legumista_agent import tools_catalog
+    from legumista import tools_catalog
     tools_catalog.CATALOG_PATH = path
     tools_catalog.reset()
 
@@ -105,12 +108,9 @@ def pin_catalog(path: str, allow_drift: bool = False) -> None:
 def reset_process_caches() -> None:
     """Cases must not see each other's cached answers: an outage case would otherwise be
     served a success cached by an earlier case."""
-    from legumista_agent import tools_mine
+    from legumista import tools_mine
     tools_mine.reset_cache()
-    try:
-        from legumista_agent import pubstatus
-    except ImportError:              # a baseline run on a commit that predates R-01
-        return
+    from legumista import pubstatus
     with pubstatus._LOCK:
         pubstatus._CACHE.clear()
 
@@ -240,7 +240,7 @@ async def run_all(args, ai=None, judge_ai=None, on_record=None, done=frozenset()
     """Every case x repeat not in `done` ((case id, repeat) pairs already recorded);
     `on_record(record)` is called as each one finishes, so a crash loses one case at most."""
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
     if args.catalog:
         pin_catalog(args.catalog, args.allow_catalog_drift)
     cases = load_cases(args.cases)
@@ -298,11 +298,12 @@ def main(argv=None) -> int:
                              "(instructions cut at 4,096 characters, tools behind tool "
                              "search); see the module docstring")
     parser.add_argument("--legumista-path",
-                        help="a checkout whose legumista_agent to evaluate (e.g. a "
-                             "worktree of main, for a baseline), instead of this one")
+                        help="a checkout whose legumista package to evaluate (e.g. a "
+                             "worktree of an earlier commit, for a baseline), instead "
+                             "of this one")
     parser.add_argument("--server-kwargs",
                         help="JSON arguments for that checkout's build_server, e.g. "
-                             "'{\"allow_write\": true}' (default: the toolset)")
+                             "'{\"toolset\": \"full\"}' (default: the toolset)")
     parser.add_argument("--only", help="comma-separated case ids")
     parser.add_argument("--out", required=True)
     parser.add_argument("--resume", action="store_true",
@@ -329,8 +330,15 @@ def main(argv=None) -> int:
     if args.api == "openai" and args.client == "claude-code":
         parser.error("--client claude-code uses the Anthropic API's tool search")
     if args.legumista_path:
-        # Before anything imports legumista_agent: the server under test comes from there.
-        sys.path.insert(0, os.path.abspath(args.legumista_path))
+        # Before anything imports legumista: the server under test comes from there.
+        path = os.path.abspath(args.legumista_path)
+        if not os.path.isfile(os.path.join(path, "legumista", "__init__.py")):
+            # Without this, `import legumista` would fall through to this checkout's
+            # package and evaluate it under the other checkout's name.
+            parser.error(f"{path} has no legumista package: a checkout from before the "
+                         "package was renamed (it has legumista_agent) is evaluated with "
+                         "its own evals/run.py")
+        sys.path.insert(0, path)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     done = set()
     if args.resume and os.path.exists(args.out):

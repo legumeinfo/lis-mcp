@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Tool interface for the agent harness.
+"""The Tool interface every legumista tool is built from; mcp_server bridges it to FastMCP.
 
-A tool is a name + description + JSON schema for its arguments, a read-only flag (for the
-permission gate), and an async `run(args)` returning text: a `str`, or a
-`results.ToolOutput` when the handler wants to mark a failure explicitly (bare strings
-starting "error:" are treated as failures too; see results.coerce). `to_openai()` renders the OpenAI
-function-tool spec sent in the request's `tools` array (OpenAI spec
-https://github.com/openai/openai-openapi: ChatCompletionTool / FunctionObject).
+A tool is a name + description + JSON schema for its arguments, a read-only flag
+(advertised as the MCP `readOnlyHint`; see mcp_server.annotations_for), and an async
+`run(args)` returning text: a `str`, or a `results.ToolOutput` when the handler wants to
+mark a failure explicitly (bare strings starting "error:" are treated as failures too;
+see results.coerce). `to_openai()` renders the OpenAI function-tool spec (OpenAI spec
+https://github.com/openai/openai-openapi: ChatCompletionTool / FunctionObject). Only the
+tests call it, to check every schema is a valid function tool; mcp_server's
+`_normalize_params` applies the same normalization to the schema the server advertises.
 
 Naming convention: tool names are **snake_case** throughout. This is what the
 OpenAI-compatible ecosystem uses (every example in the OpenAI function-calling guide and
@@ -25,7 +27,9 @@ if TYPE_CHECKING:
 ToolRun = Callable[[dict], Awaitable["str | ToolOutput"]]
 # args (dict) -> True if THIS specific call writes (mutates disk/state). Optional: for
 # tools whose read/write nature depends on the arguments — e.g. a `samtools` dispatcher
-# where `view` reads but `sort` writes. The permission gate consults it per call.
+# where `view` reads but `sort` writes. Nothing in the server consults it: each handler
+# enforces writes itself (tools_pysam._dispatch and _tabix_index, tools_extract). It
+# records the classification, which the tests check.
 WritesFn = Callable[[dict], bool]
 
 
@@ -36,9 +40,8 @@ class Tool:
     parameters: dict          # JSON Schema, type "object"
     read_only: bool
     run: ToolRun
-    # Per-call write classifier. When None, `read_only` is authoritative for the whole
-    # tool. When set, the gate treats a call as a write iff `writes(args)` is True, so one
-    # tool can expose both read and write operations under a single schema.
+    # Per-call write classifier (see WritesFn). When None, `read_only` describes the
+    # whole tool.
     writes: Optional[WritesFn] = None
     # MCP `openWorldHint`: True when the tool may reach services outside LIS and the
     # server itself (NCBI, the scholarly APIs, arbitrary http(s) URLs, GitHub). False
@@ -60,8 +63,7 @@ class Tool:
 
         We deliberately do *not* emit `strict: true`. Strict mode requires every property
         to be listed in `required` (optionals modelled as nullable) and is not uniformly
-        supported across the OpenAI-compatible endpoints legumista targets (local ollama,
-        small llama models, arbitrary hosted servers). `additionalProperties: false` plus
+        supported across OpenAI-compatible endpoints. `additionalProperties: false` plus
         clear, imperative descriptions gives most of the reliability benefit while staying
         portable.
         """

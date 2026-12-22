@@ -7,7 +7,7 @@ Desktop, Claude Code, an IDE, another agent) can drive them. There is no general
 search or URL fetch: clients bring their own. Which tools are served is a toolset,
 `public` or `full` (see `toolsets`), and the instructions are rendered to match.
 
-Every tool is modelled as a `legumista_agent.tool.Tool` (name + JSON-schema parameters +
+Every tool is modelled as a `legumista.tool.Tool` (name + JSON-schema parameters +
 read-only flag + async `run(args) -> str`). This module bridges each one to a FastMCP
 `Tool` subclass whose `run` calls back into the legumista handler and wraps the text
 result in a spec-compliant `ToolResult` (a single text content block). The tool's
@@ -31,8 +31,7 @@ _HANDLERS: dict = {}
 
 def _normalize_params(schema: dict) -> dict:
     """Guarantee a well-formed `{"type":"object","properties":{...}}` envelope with
-    `additionalProperties:false` — the same normalization `Tool.to_openai()` applies for
-    reliable function calling, so the MCP-advertised schema matches the agent's."""
+    `additionalProperties:false` — the same normalization `Tool.to_openai()` applies."""
     params = dict(schema or {})
     params.setdefault("type", "object")
     params.setdefault("properties", {})
@@ -199,8 +198,9 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
     from .tools_extract import extract_tools
     from .tools_function import function_tools
     from .tools_lis import lis_tools
+    from .tools_literature import literature_tools
     from .tools_mine import mine_tools
-    from .tools_native import native_tools
+    from .tools_ncbi import ncbi_tools
     from .tools_pysam import bio_tools
     from .tools_report import report_tools
     from .tools_verify import verify_tools
@@ -209,7 +209,8 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
         raise ValueError(f"unknown toolset {toolset!r}")
     allow_write = toolsets.writes(toolset)
     return toolsets.select(
-        native_tools(web_pages=toolset == "full") + lis_tools() + function_tools()
+        literature_tools(web_pages=toolset == "full") + ncbi_tools()
+        + lis_tools() + function_tools()
         + mine_tools()
         + bio_tools(allow_write=allow_write) + extract_tools(allow_write=allow_write)
         + browser_tools() + report_tools(allow_report=allow_report) + verify_tools(),
@@ -231,7 +232,7 @@ def build_server(name: str = "legumista", *, toolset: str = "full",
     import fastmcp
     from fastmcp import FastMCP
 
-    import config
+    from . import config
     from . import toolsets
 
     tools = served_tools(toolset, allow_report=allow_report)
@@ -240,14 +241,14 @@ def build_server(name: str = "legumista", *, toolset: str = "full",
     toolsets.set_served(served)
 
     Bridge = _make_bridge_class()
-    # The native-tools usage doctrine (prompts/tools_native.md) doubles as server-level
-    # `instructions` — client-facing guidance on how to use the toolset. Falls back to a
-    # one-liner when the project ships no such prompt.
+    # instructions.md, rendered for the tools served, is the server's `instructions`:
+    # client-facing guidance on how to use the toolset. Falls back to a one-liner if the
+    # file is missing.
     spec = config.tools_spec()
     instructions = toolsets.render(spec, served) if spec else (
         "Legume genomics and literature tools: the LIS Data Store catalog, InterMine "
-        "queries, scholarly search and full-text read, NCBI datasets & EDirect, and a "
-        "read-only samtools/bcftools/tabix suite.")
+        "queries, scholarly search and full-text read, NCBI datasets and Entrez, and a "
+        "samtools/bcftools/tabix suite (read-only in the public toolset).")
     # The full toolset appends the catalog map (~1,700 tokens): every species, its names
     # and its counts per type, so exploratory questions cost no call and absence is
     # visible. It comes last, so a client that cuts the instructions short (Claude Code at

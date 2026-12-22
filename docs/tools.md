@@ -80,8 +80,9 @@ which describes a list of genes in one of four ways:
 - by NCBI Gene ID.
 
 A selector can also carry a list over to another annotation. Within a species the
-server matches genes by name and synonym; between species it matches them through their
-gene families. The server works the list out again on every call and stores nothing, so
+server matches genes by name and synonym; within a genus, it then matches what is left
+through LegumeMine's pangene sets; between genera, and for whatever is still left, it
+matches them through their gene families. The server works the list out again on every call and stores nothing, so
 a selector copied from an old conversation still works. The reply accounts for every
 input, including those that matched nothing.
 
@@ -101,7 +102,7 @@ and on any server serving the public toolset, they only read.
 | `samtools` | Runs a samtools subcommand on SAM, BAM, CRAM or FASTA files. |
 | `bcftools` | Runs a bcftools subcommand on VCF or BCF files. |
 | `read_region` | Reads what an indexed file holds at a locus: sequence from a FASTA, or the rows of a bgzipped, tabix-indexed file such as GFF, BED or VCF. With no region given, it lists the file's sequences or contigs. |
-| `tabix_index` | Compresses and indexes a local file so that it can be queried by region. Full toolset only, with writes on. |
+| `tabix_index` | Compresses and indexes a local file so that it can be queried by region. Full toolset only. |
 
 ## Literature and NCBI
 

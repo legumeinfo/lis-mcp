@@ -1,6 +1,6 @@
 <!-- mcp-name: io.github.legumeinfo/legumista -->
 
-![Legumista bean mascot](./legumista_assets/legumista.png)
+![Legumista bean mascot](./docs/legumista.png)
 
 # Legumista
 
@@ -114,10 +114,11 @@ opencode mcp add legumista --url https://mcp.legumeinfo.org
 The assistant chooses which tools to call. You do not need to name them. They fall into
 these groups:
 
-- **Data Store**: find collections and their files, look up genes, trace a dataset to
-  the papers behind it, and compare assemblies through synteny.
-- **InterMine**: search genes by function, and look up gene families, homologs, GO terms,
-  expression, QTLs, GWAS results and marker positions.
+- **Data Store**: find collections and their files, look up genes and their curated
+  functions, trace a dataset to the papers behind it, and compare assemblies through
+  synteny.
+- **InterMine**: search genes by function, and look up gene families, pangene sets,
+  homologs, GO terms, expression, QTLs, GWAS results and marker positions.
 - **Gene lists**: extract sequences for a set of genes, and link to them in JBrowse or
   the Genome Context Viewer.
 - **Indexed files**: samtools, bcftools and tabix on remote BAM, VCF, FASTA and GFF3

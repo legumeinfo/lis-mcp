@@ -12,50 +12,68 @@ the tools, and [`docs/self-hosting.md`](docs/self-hosting.md) running and config
 The repository used to also hold an agentic research pipeline (crawl → corpus → ideation)
 that drove these same tools from an internal loop. That is gone; the tools now have
 exactly one consumer, the MCP server. If you find a reference to `legumista research`, a
-`legumista.yml` project file, or a phase prompt, it is stale — delete it.
+`legumista.yml` project file, a phase prompt, an agent loop or its permission gate, or
+the old package names (`legumista_agent`, `legumista_assets`, `tools_native`), it is
+stale — delete or update it.
 
 ## Layout
 
-- `legumista_cli.py` — the `legumista` entry point. One command, `mcp`.
+Everything is one package, `legumista/`:
+
+- `cli.py` — the `legumista` entry point. One command, `mcp`.
 - `config.py` — what the server needs: `WORKSPACE` (the sandbox root for local file
   arguments), `contact_email()` (the scholarly-API polite-pool mailto), `user_agent()`
-  (every outbound request's User-Agent, carrying the version `pyproject.toml` sets), and
-  `tools_spec()` (the served MCP `instructions`). Environment-driven; no config file.
-- `legumista_agent/` — the tools, one module per family:
-  - `tool.py` — the `Tool` dataclass every tool is built from (name, description,
-    JSON-schema parameters, `read_only`, async `run(args)` returning `str` or
-    `results.ToolOutput`, optional per-call `writes(args)` classifier).
-  - `mcp_server.py` — the FastMCP bridge. Assembles every family's tools and serves them,
-    sending failures with `isError: true`.
-  - `request_log.py` — HTTP only: the `[req]` line per request, replacing uvicorn's
-    access log. `mcp_server.http_options` installs it, with `GET /health` and the
-    session idle timeout (`LEGUMISTA_SESSION_IDLE_TIMEOUT`, default 7 days).
-  - `results.py` — result conventions every tool uses: `fail`, `count_phrase`,
-    `SourceSummary`.
-  - `pubstatus.py` — DOI retraction and existence status (Crossref, then doi.org).
-  - `tools_verify.py` — `verify_ids`.
-  - `tools_catalog.py` — owns the catalog (the `CatalogController` the LIS tools read
-    through, the survey views `lis_find` answers with, and the catalog map).
-  - `catalog_source.py` — where `catalog.json` comes from: the published URL, the
-    on-disk cache, conditional GETs, and the background poller.
-  - `webhook.py` — `POST /catalog/refresh`, authenticated with GitHub's HMAC scheme.
-  - `tools_lis.py`, `tools_mine.py`, `tools_native.py`, `tools_pysam.py`.
+  (every outbound request's User-Agent, carrying the version `pyproject.toml` sets),
+  `deployment()`, and `tools_spec()` (the served MCP `instructions`). Environment-driven;
+  no config file.
+- `instructions.md` — the guidance served as the MCP server's `instructions`. Package
+  data; editing it changes what every client is told.
+- `tool.py` — the `Tool` dataclass every tool is built from (name, description,
+  JSON-schema parameters, `read_only`, async `run(args)` returning `str` or
+  `results.ToolOutput`, optional per-call `writes(args)` classifier).
+- `mcp_server.py` — the FastMCP bridge. Assembles every family's tools and serves them,
+  sending failures with `isError: true`.
+- `toolsets.py` — the `public` and `full` toolsets, and the rendering of the
+  instructions, descriptions and hints for the tools actually served.
+- `request_log.py` — HTTP only: the `[req]` line per request, replacing uvicorn's
+  access log. `mcp_server.http_options` installs it, with `GET /health` and the
+  session idle timeout (`LEGUMISTA_SESSION_IDLE_TIMEOUT`, default 7 days).
+- `results.py` — result conventions every tool uses: `fail`, `count_phrase`,
+  `SourceSummary`, and `_cap` (`LEGUMISTA_TOOL_MAX_CHARS`).
+- `net.py` — outbound HTTP (`_get`, `_get_bytes`, `_get_doc`) through the SSRF guard
+  (`_validate_url`).
+- `workspace.py` — `_sandbox_path`, the guard on local file arguments.
+- `pubstatus.py` — DOI retraction and existence status (Crossref, then doi.org).
+- `tools_catalog.py` — owns the catalog (the `CatalogController` the LIS tools read
+  through, the survey views `lis_find` answers with, and the catalog map).
+- `catalog_source.py` — where `catalog.json` comes from: the published URL, the
+  on-disk cache, conditional GETs, and the background poller.
+- `webhook.py` — `POST /catalog/refresh`, authenticated with GitHub's HMAC scheme.
+- `genes.py` — gene selectors (`ids`, `region`, `family`, `translate_to`): a gene list
+  by definition, resolved on every call; nothing is stored, so nothing needs a session.
+  `translate_to` goes by locus, name or synonym, LegumeMine's pangene sets, then gene
+  families.
+- The tool families:
+  - `tools_lis.py` — `lis_find`, `lis_files`, `lis_gene`, `lis_synteny`.
   - `tools_function.py` — `lis_gene_function`: the Gene Function Registry records the
     catalog carries (`gene_functions`), with families and pangene sets from LegumeMine.
-  - `_pysam_worker.py` — runs one htslib operation (a `samtools`/`bcftools` call, or a
-    `read_region` reads) in a child process for `tools_pysam` (standalone:
-    stdlib + pysam only).
-  - `egress_proxy.py` — the loopback proxy every worker's HTTP goes through; refuses
-    non-public destinations on every connection, redirect hops included.
-  - `genes.py` — gene selectors (`ids`, `region`, `family`, `translate_to`): a gene list
-    by definition, resolved on every call; nothing is stored, so nothing needs a session.
-    `translate_to` goes by locus, name or synonym, LegumeMine's pangene sets, then gene
-    families.
-  - `tools_extract.py` (`extract_features`), `tools_browser.py` (`jbrowse_link`, `gcv_link`),
-    `tools_report.py` (`report_data_issue`, served only with `--allow-report` and a
-    GitHub App; it authenticates only as that App).
-- `legumista_assets/prompts/tools_native.md` — the tool-use doctrine served as the MCP
-  server's `instructions`. Package data; editing it changes what every client is told.
+  - `tools_mine.py` — the `mine_*` tools: InterMine PathQueries against LegumeMine and
+    the genus mines, merged.
+  - `tools_literature.py` — `paper_search`, `read_paper`.
+  - `tools_ncbi.py` — `ncbi_datasets`, `ncbi_entrez` (NCBI's own CLIs).
+  - `tools_verify.py` — `verify_ids`.
+  - `tools_pysam.py` — `samtools`, `bcftools`, `read_region`, `tabix_index`.
+  - `tools_extract.py` (`extract_features`), `tools_browser.py` (`jbrowse_link`,
+    `gcv_link`), `tools_report.py` (`report_data_issue`, served only with
+    `--allow-report` and a GitHub App; it authenticates only as that App).
+- `_pysam_worker.py` — runs one htslib operation (a `samtools`/`bcftools` call, or a
+  `read_region` read) in a child process for `tools_pysam` (standalone: stdlib + pysam
+  only).
+- `egress_proxy.py` — the loopback proxy every worker's HTTP goes through; refuses
+  non-public destinations on every connection, redirect hops included.
+
+Beside it:
+
 - `compose.yaml` / `.env.example` — the deployment path: builds the image from the
   checkout and runs it as an HTTP server. `.env` is gitignored (it holds the webhook
   secret); the compose file is meant to be used unedited.
@@ -99,9 +117,9 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
   Never turn it back into a denylist of output flags — `view -U`, `fastq -1` and getopt
   abbreviations like `--out` all slipped past one.
 - **Local paths are sandboxed.** Every local file argument passes `_sandbox_path`
-  (`tools_native.py`), which confines it to `config.WORKSPACE`, refuses dotfiles,
+  (`workspace.py`), which confines it to `config.WORKSPACE`, refuses dotfiles,
   secret-like names and the server's own catalog/cache, and rewrites to absolute. Its
-  consumer is `tools_pysam`. Do not bypass it when adding a tool that takes a path.
+  consumers are `tools_pysam` and `tools_extract`. Do not bypass it when adding a tool that takes a path.
   htslib's `##idx##` syntax hides a second path inside one token, so it is refused.
   Every htslib operation runs in a `_pysam_worker.py` child process, with a timeout, a
   file-size rlimit, and htslib's scratch directory as cwd, so a bare name the guard
@@ -125,9 +143,12 @@ exactly one consumer, the MCP server. If you find a reference to `legumista rese
   fixed in LIS-autocontent.
 - **A failure is not a finding.** Return `results.fail(...)` when a tool could not
   answer. Never catch an exception and fall through to an empty or "none found" answer.
-  `grep -rn -A1 --include='*.py' -E '^\s*except\b.*:' legumista_agent/ | grep -E
-  '^[^:]+-[0-9]+-\s*pass\s*$'` lists every swallowed exception; the only one left is the
-  CA-bundle fallback in `tools_pysam.py`, a configuration default rather than an answer.
+  `grep -rn -A1 --include='*.py' -E '^\s*except\b.*:' legumista/ | grep -E
+  '^[^:]+-[0-9]+-\s*pass\s*$'` lists every swallowed exception. None of the four left
+  stands in for an answer: the CA-bundle fallback in `tools_pysam.py` (a configuration
+  default), the request log's (logging must never break a request), argument coercion in
+  `mcp_server.py` (an uncoercible value is left as sent, for validation to report), and an
+  article page that fails to parse partway (`tools_literature.py` keeps what it parsed).
 - **Never present a cap as a total.** Any list that can be truncated is described with
   `results.count_phrase`.
 - **Names go through `resolve_taxon`.** No tool splits a taxon string by hand.
@@ -177,7 +198,7 @@ parameter descriptions, and tool output.
   default, a session starts with only tool names and the instructions; a tool's
   description arrives when the model loads that tool, and search matches only the first
   4,096 characters of it.
-  - `prompts/tools_native.md`, served as `instructions`: only what spans tools. The
+  - `instructions.md`, served as `instructions`: only what spans tools. The
     Rules, how to move identifiers between LIS and other sources, the routing table (a
     row naming every tool), the LIS conventions a model cannot know, and how to read a
     result. The first three must fit in the first 4,096 characters; anything past them
@@ -223,7 +244,7 @@ parameter descriptions, and tool output.
   `legumista-interop` branch of `legumeinfo/microservices` into `_deps/` (gitignored),
   where `tests/conftest.py` and CI look; or point `LEGUMISTA_DSCENSOR_PATH` at a
   checkout's `dscensor/` subdirectory. Without it the `lis_*` tools report the catalog as
-  unavailable rather than failing, and the test suite stops rather than skip about 270
+  unavailable rather than failing, and the test suite stops rather than skip about 290
   catalog-backed tests (`LEGUMISTA_TEST_WITHOUT_DSCENSOR=1` runs without them).
 - **Tests:** `python -m pytest -q` (suite in `tests/`). Every test is offline, and
   `tests/conftest.py` enforces it: a test that opens a TCP connection or resolves a

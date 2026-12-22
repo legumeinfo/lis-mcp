@@ -42,9 +42,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import config
+from . import config
 
-from .tools_native import BlockedURLError
+from .net import BlockedURLError
 
 # The published catalog. It is released from the datastore-metadata repository — the
 # same mirror the catalog is built FROM — rather than from LIS-autocontent, which is the
@@ -66,7 +66,7 @@ MAX_BYTES = 64 * 1024 * 1024
 FETCH_TIMEOUT = int(os.environ.get("LEGUMISTA_CATALOG_TIMEOUT", "60"))
 
 
-# Why this does NOT reuse tools_native's `_open_guarded`: that guard refuses private,
+# Why this does NOT reuse net's `_open_guarded`: that guard refuses private,
 # loopback and link-local addresses, because it protects fetches whose URL came from the
 # MODEL — where reaching an internal service is the whole attack. The catalog URL is
 # operator configuration, at the same trust level as the code itself, and an internal

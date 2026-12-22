@@ -1,14 +1,10 @@
-"""Runtime configuration for the legumista MCP server.
-
-This used to configure a whole research pipeline (crawl budgets, LLM endpoints, ideation
-parameters, per-project YAML). legumista is now solely an MCP server, so what remains is
-the things the served tools actually need:
+"""Runtime configuration for the legumista MCP server: what the served tools need.
 
     WORKSPACE        the directory local file arguments are confined to
     contact_email()  the polite-pool mailto sent to OpenAlex/Crossref/Unpaywall
     user_agent()     the User-Agent every outbound request sends, with the package version
     deployment()     'local' or 'public': whether report_data_issue may file on the agent's word
-    tools_spec()     the tool-use doctrine appended to the server's MCP instructions
+    tools_spec()     instructions.md, served as the MCP server's `instructions`
 
 Everything is environment-driven; there is no config file to find, parse, or get wrong.
 """
@@ -17,31 +13,15 @@ import functools
 import os
 from importlib import metadata
 
-PKG_ROOT = os.path.dirname(os.path.abspath(__file__))
+PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+# The repository root in a source checkout (where pyproject.toml is); in an installed
+# package, site-packages, which has no pyproject.toml.
+PKG_ROOT = os.path.dirname(PKG_DIR)
 
-
-def _pkg_assets() -> str:
-    """The bundled assets directory (prompts, images).
-
-    Works from a source checkout and from an installed package, which are different
-    layouts: the checkout has legumista_assets/ beside this file, an install has it as
-    a package directory.
-    """
-    local = os.path.join(PKG_ROOT, "legumista_assets")
-    if os.path.isdir(local):
-        return local
-    try:
-        import legumista_assets
-        return os.path.dirname(os.path.abspath(legumista_assets.__file__))
-    except Exception:  # noqa: BLE001 - fall back to the source layout
-        return local
-
-
-PKG_ASSETS = _pkg_assets()
-
-# Local file arguments (grep/read_file, and every path passed to samtools/bcftools) are
-# confined to this directory. It is the launch directory unless overridden, which is what
-# lets one installed server be pointed at different working trees.
+# Local file arguments (every path passed to samtools, bcftools, read_region,
+# tabix_index and extract_features) are confined to this directory. It is the launch
+# directory unless overridden, which is what lets one installed server be pointed at
+# different working trees.
 WORKSPACE = os.path.abspath(os.environ.get("LEGUMISTA_HOME") or os.getcwd())
 
 
@@ -64,17 +44,18 @@ def version() -> str:
     """The package version pyproject.toml sets, so a release bump reaches every request
     without another edit.
 
-    In a source checkout pyproject.toml sits beside this file and is read directly: an
+    In a source checkout pyproject.toml sits beside the package and is read directly: an
     editable install's metadata keeps the version from its last `pip install`, so after
     a bump it would be stale. Installed from a wheel or in the image, the file is absent
-    and the package metadata answers. "unknown" if neither does."""
+    and the package metadata answers. "unknown" if neither does. A pyproject.toml found
+    there is read only if it is legumista's: an install's PKG_ROOT is site-packages."""
     pyproject = os.path.join(PKG_ROOT, "pyproject.toml")
     if os.path.isfile(pyproject):
         import tomllib
         with open(pyproject, "rb") as handle:
-            found = (tomllib.load(handle).get("project") or {}).get("version")
-        if found:
-            return str(found)
+            project = tomllib.load(handle).get("project") or {}
+        if project.get("name") == "legumista" and project.get("version"):
+            return str(project["version"])
     try:
         return metadata.version("legumista")
     except metadata.PackageNotFoundError:
@@ -105,17 +86,16 @@ def deployment() -> str:
 
 
 def tools_spec() -> str:
-    """The tool-use doctrine served as the MCP server's `instructions`.
+    """instructions.md: the guidance served as the MCP server's `instructions`.
 
-    Ships as package data; `LEGUMISTA_PROMPTS_DIR` overrides it for local editing without
-    reinstalling. Empty string if absent — the server then falls back to a one-liner
-    rather than failing to start.
+    Ships as package data; `LEGUMISTA_PROMPTS_DIR`, a directory holding an
+    instructions.md, overrides it for local editing without reinstalling. Empty string
+    if absent — the server then falls back to a one-liner rather than failing to start.
     """
-    for base in (os.environ.get("LEGUMISTA_PROMPTS_DIR"),
-                 os.path.join(PKG_ASSETS, "prompts")):
+    for base in (os.environ.get("LEGUMISTA_PROMPTS_DIR"), PKG_DIR):
         if not base:
             continue
-        path = os.path.join(base, "tools_native.md")
+        path = os.path.join(base, "instructions.md")
         if os.path.exists(path):
             with open(path, encoding="utf-8") as handle:
                 return handle.read()

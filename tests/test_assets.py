@@ -1,7 +1,6 @@
 """Packaged assets must be discoverable via importlib.resources and non-empty.
 
-Only one prompt survives the pipeline's removal — prompts/tools_native.md, which is
-served as the MCP server's `instructions`. It is package data, so a packaging mistake
+The one asset is instructions.md, served as the MCP server's `instructions`. It is package data, so a packaging mistake
 makes it silently absent rather than raising, and the server then falls back to a
 one-line description that costs the client the whole tool-use doctrine.
 """
@@ -14,18 +13,16 @@ def _read(traversable):
     return traversable.read_text(encoding="utf-8")
 
 
-def test_tools_native_prompt_is_bundled():
-    spec = resources.files("legumista_assets") / "prompts" / "tools_native.md"
-    assert spec.is_file(), "prompts/tools_native.md is not packaged"
+def test_the_instructions_are_bundled():
+    spec = resources.files("legumista") / "instructions.md"
+    assert spec.is_file(), "instructions.md is not packaged"
     assert len(_read(spec).strip()) > 1000, "the served instructions look truncated"
 
 
-def test_no_orphaned_pipeline_prompts_remain():
-    """The pipeline prompts were removed with the pipeline; a stray one would ship dead
-    weight to every install and re-suggest a workflow the package no longer has."""
-    prompts = resources.files("legumista_assets") / "prompts"
-    names = {p.name for p in prompts.iterdir() if p.name.endswith(".md")}
-    assert names == {"tools_native.md"}, f"unexpected bundled prompts: {names}"
+def test_the_package_ships_no_other_markdown():
+    """A stray .md beside the instructions would ship to every install unread."""
+    names = {p.name for p in resources.files("legumista").iterdir() if p.name.endswith(".md")}
+    assert names == {"instructions.md"}, f"unexpected bundled markdown: {names}"
 
 
 # The instructions are sent at initialize and stay in the client model's context for the
@@ -48,14 +45,14 @@ CONFIGS = [("public", False), ("full", False), ("full", True)]
 
 
 def _template() -> str:
-    return _read(resources.files("legumista_assets") / "prompts" / "tools_native.md")
+    return _read(resources.files("legumista") / "instructions.md")
 
 
 def _served(toolset, allow_report) -> set:
     """The tool names a server with these settings serves. report_data_issue also needs
     a GitHub App, faked here."""
-    from legumista_agent import tools_report
-    from legumista_agent.mcp_server import served_tools
+    from legumista import tools_report
+    from legumista.mcp_server import served_tools
     real = tools_report._app_configured
     tools_report._app_configured = lambda: True
     try:
@@ -65,7 +62,7 @@ def _served(toolset, allow_report) -> set:
 
 
 def _rendered(config) -> tuple:
-    from legumista_agent.toolsets import render
+    from legumista.toolsets import render
     served = _served(*config)
     return served, render(_template(), served)
 
@@ -164,8 +161,8 @@ def _served_descriptions(config) -> dict:
 
     from fastmcp import Client
 
-    from legumista_agent import tools_report
-    from legumista_agent.mcp_server import build_server
+    from legumista import tools_report
+    from legumista.mcp_server import build_server
     toolset, allow_report = config
     real = tools_report._app_configured
     tools_report._app_configured = lambda: True
@@ -195,13 +192,13 @@ def test_descriptions_fit_and_name_only_served_tools(config):
 
 
 def test_template_markers_name_only_real_tools():
-    from legumista_agent.toolsets import template_tool_names
+    from legumista.toolsets import template_tool_names
     unknown = template_tool_names(_template()) - _all_tool_names()
     assert not unknown, f"the template's markers name tools that do not exist: {unknown}"
 
 
 def test_capabilities_name_only_real_tools():
-    from legumista_agent.toolsets import CAPABILITIES
+    from legumista.toolsets import CAPABILITIES
     unknown = {tool for tool, _ in CAPABILITIES.values()} - _all_tool_names()
     assert not unknown, f"capabilities name tools that do not exist: {unknown}"
 
@@ -209,7 +206,7 @@ def test_capabilities_name_only_real_tools():
 def test_without_the_outside_tools_the_instructions_point_to_other_connectors():
     """A toolset without the literature and NCBI tools still says what to carry to them,
     and from where, without naming tools this server lacks."""
-    from legumista_agent.toolsets import render
+    from legumista.toolsets import render
     lis_only = {n for n in _served("public", False)
                 if n.startswith(("lis_", "mine_")) or n in (
                     "verify_ids", "samtools", "bcftools", "read_region",

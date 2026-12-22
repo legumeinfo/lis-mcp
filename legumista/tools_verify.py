@@ -14,9 +14,9 @@ import asyncio
 import re
 
 from . import pubstatus, tools_catalog, tools_mine
-from .results import fail
+from .results import _cap, fail
 from .tool import Tool
-from .tools_native import _cap, _cli_raw
+from .tools_ncbi import _cli_raw
 
 # DOIs in prose: Crossref's recommended pattern ("DOIs and matching regular expressions",
 # 2015-08-11), which matched 74.4M of the 74.9M Crossref DOIs then. The DOI Handbook lets a
@@ -223,13 +223,24 @@ def verify_assembly(acc: str):
     return "NOT FOUND", f"assembly {acc} — NOT FOUND in NCBI"
 
 
+# A DOI given as a link: https://doi.org/…, http://dx.doi.org/…, doi.org/… or doi:…
+_DOI_PREFIX = re.compile(r"^(?:(?:https?://)?(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
+
+
+def _bare_doi(doi: str) -> str:
+    """A DOI without its link prefix."""
+    return _DOI_PREFIX.sub("", doi.strip())
+
+
 def _verify(args):
     ctl = tools_catalog.controller()
     known = {c["id"] for c in ctl.collections} if ctl is not None else None
     ids = extract_ids(args.get("text") or "", known)
     for key in ("dois", "genes", "collections", "assemblies"):
-        ids[key] = _ordered(ids[key] + [str(x).strip() for x in (args.get(key) or [])])
-    claimed = {str(c.get("doi", "")).strip().lower(): str(c.get("title", ""))
+        given = [str(x).strip() for x in (args.get(key) or [])]
+        ids[key] = _ordered(ids[key] + ([_bare_doi(d) for d in given] if key == "dois"
+                                        else given))
+    claimed = {_bare_doi(str(c.get("doi", ""))).lower(): str(c.get("title", ""))
                for c in (args.get("citations") or []) if isinstance(c, dict)}
     ids["dois"] = _ordered(ids["dois"] + [d for d in claimed if d])
     total = sum(len(v) for v in ids.values())

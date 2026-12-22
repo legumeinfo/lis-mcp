@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 # --- DSCensor ----------------------------------------------------------------------------
-# Resolved here, before any test module imports legumista_agent.tools_catalog (which reads
+# Resolved here, before any test module imports legumista.tools_catalog (which reads
 # LEGUMISTA_DSCENSOR_PATH once, at import).
 _REPO = Path(__file__).resolve().parent.parent
 _DEFAULT_DSCENSOR = _REPO / "_deps" / "microservices" / "dscensor"   # CI's path, and
@@ -75,7 +75,7 @@ def _forget_served_tools():
     """`build_server` records the tools it served, and tool replies word their follow-up
     hints by it. Without this, a reply's wording would depend on which server the
     previous test happened to build."""
-    from legumista_agent import toolsets
+    from legumista import toolsets
     toolsets.set_served(None)
     yield
     toolsets.set_served(None)

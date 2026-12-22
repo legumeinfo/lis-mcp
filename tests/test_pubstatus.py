@@ -6,7 +6,7 @@ import urllib.error
 
 import pytest
 
-from legumista_agent import pubstatus as P
+from legumista import pubstatus as P
 
 
 @pytest.fixture(autouse=True)

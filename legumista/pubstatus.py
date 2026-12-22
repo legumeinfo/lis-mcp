@@ -22,9 +22,9 @@ import time
 import urllib.error
 import urllib.parse
 
-import config
+from . import config
 
-from .tools_native import _get
+from .net import _get
 
 _TTL_SECONDS = 24 * 3600
 _CACHE: dict = {}

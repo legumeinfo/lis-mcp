@@ -17,11 +17,10 @@ import asyncio
 import re
 
 from . import tools_mine, toolsets
-from .results import count_phrase
+from .results import _cap, count_phrase
 from .tool import Tool
 from .tools_catalog import (_taxon_index, catalog_stamp, catalog_unavailable, controller,
                             resolve_taxon)
-from .tools_native import _cap
 
 # Records below this confidence are counted, not shown: the registry's schema calls 1 and
 # 2 low confidence.

@@ -50,17 +50,16 @@ Issues = "https://github.com/legumeinfo/legumista/issues"
 # `legumista mcp` starts the server. `mcp` is kept as a subcommand rather than collapsed
 # into a bare `legumista` because it is what every published client config and the
 # container ENTRYPOINT already invoke.
-legumista = "legumista_cli:main"
+legumista = "legumista.cli:main"
 
-# Flat layout: legumista_cli and config live at the repo root and install as py-modules;
-# the tool implementations are the legumista_agent package, and the served instructions
-# (prompts/tools_native.md) ship as package data so a NON-editable `pip install .` works.
+# One package, `legumista`: the CLI, configuration and every tool. The served
+# instructions (instructions.md) ship as package data so a NON-editable `pip install .`
+# works.
 [tool.setuptools]
-py-modules = ["legumista_cli", "config"]
-packages = ["legumista_assets", "legumista_agent"]
+packages = ["legumista"]
 
 [tool.setuptools.package-data]
-legumista_assets = ["prompts/*.md", "legumista.png"]
+legumista = ["instructions.md"]
 
 [tool.pytest.ini_options]
 # CI checks DSCensor out inside the tree (_deps/microservices); without this, pytest would

@@ -3,8 +3,8 @@
 `config` snapshots WORKSPACE at import time, so each scenario runs in a fresh subprocess
 with a controlled environment rather than relying on import order within this process.
 
-What is left of config after the pipeline was removed is three things the served tools
-depend on, and each has a way of failing quietly: a WORKSPACE that ignores its override
+config holds three things the served tools depend on, and each has a way of failing
+quietly: a WORKSPACE that ignores its override
 would sandbox the genomics tools to the wrong tree, an unset contact_email would send
 anonymous traffic to OpenAlex, and an unfound tools_spec would serve a server with no
 instructions.
@@ -18,7 +18,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _PROBE = (
-    "import config, json;"
+    "from legumista import config; import json;"
     "print(json.dumps({"
     "'workspace': config.WORKSPACE,"
     "'contact_email': config.contact_email(),"
@@ -69,7 +69,7 @@ def test_tools_spec_is_found_from_an_unrelated_directory(tmp_path):
     Resolving it relative to the launch directory would serve an empty instruction set
     to every client that starts the server from somewhere else."""
     out = _probe({}, cwd=tmp_path)
-    assert out["spec_len"] > 1000, "packaged tools_native.md should have been found"
+    assert out["spec_len"] > 1000, "the packaged instructions.md should have been found"
 
 
 def test_empty_contact_email_falls_back_to_the_default(tmp_path):
@@ -85,7 +85,7 @@ def test_the_user_agent_carries_the_package_version(monkeypatch):
     """Five hard-coded agents had drifted to three different versions (0.2, 1.0, and the
     package's 0.3.0). Every request now reads the one pyproject.toml sets."""
     import tomllib
-    import config
+    from legumista import config
     monkeypatch.setenv("LEGUMISTA_CONTACT_EMAIL", "curator@example.org")
     expected = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]["version"]
     assert config.version() == expected
@@ -97,9 +97,9 @@ def test_the_user_agent_carries_the_package_version(monkeypatch):
 
 
 def test_the_version_falls_back_to_package_metadata_when_installed(monkeypatch, tmp_path):
-    """Installed from a wheel, no pyproject.toml sits beside config.py."""
+    """Installed from a wheel, no pyproject.toml sits beside the package."""
     from importlib import metadata
-    import config
+    from legumista import config
     monkeypatch.setattr(config, "PKG_ROOT", str(tmp_path))
     monkeypatch.setattr(metadata, "version", lambda name: "9.9.9")
     config.version.cache_clear()
@@ -111,7 +111,7 @@ def test_the_version_falls_back_to_package_metadata_when_installed(monkeypatch, 
 
 def test_no_module_hard_codes_a_version_in_its_user_agent():
     import re
-    root = REPO_ROOT / "legumista_agent"
+    root = REPO_ROOT / "legumista"
     stale = [f"{p.name}:{n}" for p in root.glob("*.py")
              for n, line in enumerate(p.read_text().splitlines(), 1)
              if re.search(r"legumista(-report)?/\d", line)]

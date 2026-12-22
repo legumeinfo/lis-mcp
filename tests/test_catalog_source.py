@@ -13,7 +13,7 @@ import urllib.error
 
 import pytest
 
-from legumista_agent import catalog_source as S
+from legumista import catalog_source as S
 
 GOOD = {
     "schema": 1,

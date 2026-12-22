@@ -2,20 +2,20 @@
 import pytest
 from typer.testing import CliRunner
 
-import legumista_cli
+import legumista.cli
 
 
 @pytest.fixture
 def served(monkeypatch):
     """Capture what `serve` would be started with instead of starting it."""
     calls = []
-    from legumista_agent import mcp_server
+    from legumista import mcp_server
     monkeypatch.setattr(mcp_server, "serve", lambda **kw: calls.append(kw))
     return calls
 
 
 def _run(*args):
-    return CliRunner().invoke(legumista_cli.app, ["mcp", *args])
+    return CliRunner().invoke(legumista.cli.app, ["mcp", *args])
 
 
 @pytest.mark.parametrize("args, toolset", [

@@ -8,10 +8,10 @@ import urllib.error
 
 import pytest
 
-from legumista_agent import tools_catalog as C
-from legumista_agent import tools_mine as M
-from legumista_agent import tools_report as R
-from legumista_agent.results import coerce
+from legumista import tools_catalog as C
+from legumista import tools_mine as M
+from legumista import tools_report as R
+from legumista.results import coerce
 
 _REAL_GITHUB = R._github
 

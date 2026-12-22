@@ -9,7 +9,7 @@ Where the names come from:
 
 - **The catalog's placements**, when it has them. `populate-catalog` reads each
   instance's deployed `config.json` and records, per collection, which instance serves
-  it, under which assembly name and track IDs (schema: JBROWSE_IDS_IN_CATALOG.md):
+  it, under which assembly name and track IDs:
 
       "jbrowse_instances": {"all-genera": {"url": ..., "status": "ok" | "unavailable"}}
       collection["jbrowse"] = [{"instance", "assemblies": [...],

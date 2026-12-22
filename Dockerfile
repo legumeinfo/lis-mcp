@@ -165,7 +165,7 @@ USER legumista
 # server advertises must be present, and the four CLI-backed ones must really be callable.
 RUN set -eux; \
     python -c "\
-from legumista_agent.mcp_server import build_server, _HANDLERS; \
+from legumista.mcp_server import build_server, _HANDLERS; \
 build_server(); \
 missing = {'lis_find','lis_files','lis_gene','samtools','bcftools','read_region',\
 'ncbi_datasets','ncbi_entrez','read_paper',\
@@ -189,7 +189,7 @@ import sys, os; sys.path.insert(0, os.environ['LEGUMISTA_DSCENSOR_PATH']); \
 from dscensor.catalog import CatalogController; \
 print('dscensor CatalogController importable')"; \
     python -c "\
-from legumista_agent import catalog_source as s, webhook as w; \
+from legumista import catalog_source as s, webhook as w; \
 assert s.catalog_url().startswith('https://'), s.catalog_url(); \
 assert s.cache_dir().is_dir(), s.cache_dir(); \
 assert w.register.__doc__; \

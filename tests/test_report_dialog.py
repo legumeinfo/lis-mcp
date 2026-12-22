@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("fastmcp", reason="fastmcp is a legumista dependency — reinstall the package")
 
-from legumista_agent import tools_report as R  # noqa: E402
+from legumista import tools_report as R  # noqa: E402
 
 
 def _dialog_answer(mode, answer=None):

@@ -8,8 +8,8 @@ import pytest
 
 pysam = pytest.importorskip("pysam", reason="pysam is a legumista dependency — reinstall the package")
 
-import config
-from legumista_agent import tools_pysam as P
+from legumista import config
+from legumista import tools_pysam as P
 
 
 @pytest.fixture

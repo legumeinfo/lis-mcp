@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Native bioinformatics tools — drive samtools/bcftools/htslib through pysam.
+"""The genomics tools — samtools, bcftools and htslib, driven through pysam.
 
 Rather than reimplement a handful of fixed operations, this exposes the **whole**
 samtools and bcftools command suites as two general dispatcher tools (`samtools`,
-`bcftools`), the same argv-list convention `tools_native.ncbi_datasets` uses for
-the NCBI CLIs. Between them they cover the bulk of everyday genomics work — view, sort,
+`bcftools`), the same argv-list convention `ncbi_datasets` (tools_ncbi.py) uses for
+NCBI's `datasets` program. Between them they cover the bulk of everyday genomics work — view, sort,
 index, depth, coverage, flagstat, idxstats, stats, consensus, mpileup, call, norm, query,
 annotate, merge, markdup, faidx, … — so new capability is a new argv, not new code. A
 guaranteed-read-only Python-API helper (`read_region`) reads any indexed FASTA or
 bgzip+tabix file at a locus, and `tabix_index` builds an index (a write).
 
-Read vs write, and the permission model:
-- The read-only helpers are always available.
+Read vs write:
+- `read_region` is always available.
 - The dispatchers classify each call against an ALLOWLIST: a read is a subcommand in
   `_SAM_READ`/`_BCF_READ` using only the options listed for it there, each of which was
   checked against the bundled CLI source to have no filesystem side effect. Anything else
@@ -23,21 +23,21 @@ Read vs write, and the permission model:
   A denylist of output flags cannot be made complete over two CLIs this size; an
   allowlist fails closed when either CLI grows a new option.
 
-Safety, matching tools_native.py: local path arguments are confined to the workspace by
-the shared `_sandbox_path` guard and rewritten to absolute; http(s) URL arguments pass
-the native SSRF guard (other schemes refused); htslib's `##idx##` composite syntax, which
+Safety, using the same guards as the other tools: local path arguments are confined to
+the workspace by `workspace._sandbox_path` and rewritten to absolute; http(s) URL
+arguments pass the SSRF guard (`net._validate_url`; other schemes refused); htslib's `##idx##` composite syntax, which
 smuggles a second, unchecked path or URL inside one token, is refused outright. Each
 dispatch runs in a child process (`_pysam_worker.py`) with a wall-clock timeout and a
 per-file size limit, in htslib's own scratch directory rather than the workspace or the
 server's cwd — so a bare filename can never reach a file the sandbox did not vet, and a
-stuck call is killed rather than stalling every other one. The read-only helpers run
-there too. Workers reach the network only through the egress proxy (egress_proxy.py),
+stuck call is killed rather than stalling every other one. `read_region` runs there
+too. Workers reach the network only through the egress proxy (egress_proxy.py),
 which refuses any non-public destination on every connection, redirect hops included —
 so any public host is readable and no private one is. pysam is a dependency of
 legumista, imported lazily (only when a genomics tool actually runs) so the heavy htslib
 extension isn't loaded by sessions that never touch a genomics tool.
 
-Coordinates: `region` in the helpers is samtools-style — `seqid`, `seqid:start`, or
+Coordinates: `region` in `read_region` is samtools-style — `seqid`, `seqid:start`, or
 `seqid:start-end`, 1-based inclusive — converted to pysam's 0-based half-open internally.
 """
 import asyncio
@@ -53,11 +53,11 @@ import threading
 import time
 import urllib.parse
 
-from . import egress_proxy
-from .results import count_phrase
+from . import egress_proxy, toolsets
+from .net import BlockedURLError, _validate_url
+from .results import MAX_CHARS, _cap, count_phrase
 from .tool import Tool
-from . import toolsets
-from .tools_native import MAX_CHARS, BlockedURLError, _cap, _sandbox_path, _validate_url
+from .workspace import _sandbox_path
 
 MAX_RECORDS = int(os.environ.get("LEGUMISTA_PYSAM_MAX_RECORDS", "200"))
 MAX_SEQ = int(os.environ.get("LEGUMISTA_PYSAM_MAX_SEQ", "100000"))
@@ -268,8 +268,8 @@ def _guard_argv(argv: list):
     all) inside the worker's scratch directory. Returns (new_argv, None) or
     (None, error_text).
 
-    This is the heuristic guard for the operator-enabled write mode, where the argv is
-    arbitrary. A read is parsed exactly against its allowlist instead (`_read_argv`)."""
+    This is the heuristic guard for writes, which only the full toolset allows, where the
+    argv is arbitrary. A read is parsed exactly against its allowlist instead (`_read_argv`)."""
     out, expect_path, prev = [], False, ""
     for tok in argv:
         err = _refuse_composite(tok) or _refuse_remote_output(prev, tok)
@@ -1045,15 +1045,15 @@ def _mk(name, description, params, sync_fn, *, read_only=True, writes=None,
 
 
 def bio_tools(allow_write: bool = False) -> list:
-    """The pysam/htslib toolset. `allow_write` gates the dispatchers' and `tabix_index`'s
-    write operations at the tool boundary (belt-and-suspenders alongside the permission
-    gate, and the sole gate on the MCP server, which has no permission layer).
+    """The pysam/htslib toolset. `allow_write` (true only for the full toolset, through
+    `toolsets.writes`) gates the dispatchers' and `tabix_index`'s write operations at the
+    tool boundary. It is the only control: the server has no permission gate.
 
     It also decides what is served and how. Without it the dispatchers cannot write
     anything — every write is refused — so they are read-only and say so: clients use
     `readOnlyHint` to decide whether to ask the user before each call, and a prompt for
-    a tool that cannot write is noise. `tabix_index` only writes, so without the flag it
-    is not served at all. With the flag the dispatchers and `tabix_index` can write, and
+    a tool that cannot write is noise. `tabix_index` only writes, so without `allow_write`
+    (the public toolset) it is not served at all. With it (the full toolset) the dispatchers and `tabix_index` can write, and
     are advertised as such, and as destructive: an output option such as `-o`, or
     `tabix_index` itself, replaces an existing file of the same name."""
     # Where a file can come from. A server that writes has a workspace the client works

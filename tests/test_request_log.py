@@ -9,8 +9,8 @@ import json
 
 import pytest
 
-from legumista_agent import request_log as R
-from legumista_agent import mcp_server as M
+from legumista import request_log as R
+from legumista import mcp_server as M
 
 INIT = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {},

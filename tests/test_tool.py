@@ -1,6 +1,6 @@
 """Tool.to_openai() tests — the schema-normalization logic (edge cases the real toolset
 doesn't exercise; test_tool_conformance covers to_openai() across the real tools)."""
-from legumista_agent.tool import Tool
+from legumista.tool import Tool
 
 
 def _tool(parameters):

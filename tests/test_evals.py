@@ -111,7 +111,7 @@ class _ScriptedModel:
 
 def test_the_runner_records_tool_errors_and_the_final_answer():
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def go():
         server = build_server()
@@ -245,7 +245,7 @@ class _SearchingModel:
 
 def test_the_runner_records_tool_searches_and_runs_only_client_tools():
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def go():
         server = build_server()

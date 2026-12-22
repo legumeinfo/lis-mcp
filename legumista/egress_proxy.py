@@ -3,7 +3,7 @@
 
 The genomics tools may read a remote file from any public host. What they must never do
 is reach a private one — loopback, the LAN, or a cloud metadata endpoint. Checking the
-URL a caller passes (`tools_native._validate_url`) is not enough on its own, because
+URL a caller passes (`net._validate_url`) is not enough on its own, because
 htslib does its own HTTP through libcurl, out of our reach:
 
 - **libcurl follows redirects** (hfile_libcurl.c sets CURLOPT_FOLLOWLOCATION), so a
@@ -22,7 +22,7 @@ an https tunnel is relayed as opaque bytes.
 
 Policy, for every connection:
   - the destination port is in LEGUMISTA_EGRESS_PORTS (default 80,443)
-  - every address the host resolves to is public (`tools_native._ip_is_blocked`)
+  - every address the host resolves to is public (`net._ip_is_blocked`)
   - plain http carries GET or HEAD only: htslib reads; it never needs to send
   - the client may send at most LEGUMISTA_EGRESS_MAX_SEND_BYTES (default 64 KiB) on one
     connection: enough for any read's requests, and a hard bound on an upload
@@ -40,6 +40,8 @@ import socketserver
 import threading
 import time
 import urllib.parse
+
+from .net import _ip_is_blocked
 
 PORTS = {int(p) for p in os.environ.get("LEGUMISTA_EGRESS_PORTS", "80,443").split(",")
          if p.strip()}
@@ -69,8 +71,6 @@ def resolve(host: str, port: int):
 
     Refuses if ANY resolved address is non-public, not merely the first: a hostile
     resolver can answer with a public and a private address and let the client pick."""
-    from .tools_native import _ip_is_blocked   # lazy: tools_native imports this module
-
     if port not in PORTS:
         raise Refused(f"port {port} is not allowed (LEGUMISTA_EGRESS_PORTS)")
     try:

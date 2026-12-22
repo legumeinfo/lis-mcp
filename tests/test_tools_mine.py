@@ -11,8 +11,8 @@ import urllib.parse
 
 import pytest
 
-from legumista_agent import tools_catalog as C
-from legumista_agent import tools_mine as M
+from legumista import tools_catalog as C
+from legumista import tools_mine as M
 
 # Same source-checkout override the module honours at runtime, so the catalog-backed tests
 # run against a dscensor working tree without installing it (and its server-only deps).
@@ -210,13 +210,14 @@ def test_failed_query_is_not_reported_as_no_data(mine):
 
 
 def test_service_outage_is_distinguished_from_a_bad_query(mine):
-    """legumemine currently answers every query this way; the agent should be told to
-    switch mines rather than to fix its query."""
+    """A mine that fails every query says so: the agent is told its query is fine. There
+    is no 'mine' argument to switch with (both mines are asked already), so the advice is
+    to retry later."""
     mine["body"] = {"wasSuccessful": False, "results": [],
                     "error": "Service failed. Please contact support."}
     out = M._gene_families({"gene": "Glyma.12G040000"})
     assert "query service is failing, not your query" in out
-    assert "try another mine" in out
+    assert "retry later" in out and "'mine'" not in out
 
 
 def test_valid_but_empty_is_its_own_message(mine):
@@ -376,7 +377,7 @@ def test_tools_are_read_only_and_well_formed():
 
 
 def test_tools_are_registered_on_the_mcp_server():
-    from legumista_agent.mcp_server import _HANDLERS, build_server
+    from legumista.mcp_server import _HANDLERS, build_server
     build_server()
     assert {"mine_gene", "mine_trait"} <= set(_HANDLERS)
 
@@ -784,7 +785,7 @@ def test_a_repeated_family_members_call_reuses_both_of_its_round_trips(mine):
     family->members), so an agent circling back to it is where duplicate traffic
     accumulates.
 
-    NOTE: it still cannot reuse mine_gene_families' response — that tool selects
+    NOTE: it still cannot reuse mine_gene(about='families')'s response — that view selects
     five views and this step selects one, so the PathQueries differ and the cache key
     (mine, xml, size) rightly separates them."""
     mine["body"] = {"wasSuccessful": True,

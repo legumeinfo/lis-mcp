@@ -8,9 +8,10 @@ anything else.
 With it, the assistant can:
 
 - search the **Legume Information System (LIS) Data Store**: species, genome and
-  annotation collections, gene models, synteny, and dataset lineage for citation
-- query **LegumeMine and the genus mines** for gene families, GO terms, proteins,
-  expression, QTL, GWAS and marker positions
+  annotation collections, gene models, synteny, dataset lineage for citation, and
+  curated gene functions from the Gene Function Registry
+- query **LegumeMine and the genus mines** for gene families, pangene sets, GO terms,
+  proteins, expression, QTL, GWAS and marker positions
 - read sequences, variants and regions from indexed files with **samtools,
   bcftools and tabix**
 - build **JBrowse** and **Genome Context Viewer** links

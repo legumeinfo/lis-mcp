@@ -22,16 +22,17 @@ def _field(obj, snake, camel):
 
 
 def _source_tools():
-    from legumista_agent.tools_lis import lis_tools
-    from legumista_agent.tools_mine import mine_tools
-    from legumista_agent.tools_native import native_tools
-    from legumista_agent.tools_pysam import bio_tools
-    from legumista_agent.tools_verify import verify_tools
-    from legumista_agent.tools_browser import browser_tools
-    from legumista_agent.tools_extract import extract_tools
-    from legumista_agent.tools_function import function_tools
+    from legumista.tools_lis import lis_tools
+    from legumista.tools_mine import mine_tools
+    from legumista.tools_literature import literature_tools
+    from legumista.tools_ncbi import ncbi_tools
+    from legumista.tools_pysam import bio_tools
+    from legumista.tools_verify import verify_tools
+    from legumista.tools_browser import browser_tools
+    from legumista.tools_extract import extract_tools
+    from legumista.tools_function import function_tools
     return {t.name: t
-            for t in (native_tools() + lis_tools() + function_tools()
+            for t in (literature_tools() + ncbi_tools() + lis_tools() + function_tools()
                       + mine_tools() + bio_tools() + extract_tools()
                       + browser_tools() + verify_tools())}
 
@@ -43,7 +44,7 @@ def test_served_toolset_conforms_to_mcp_spec():
     write-capable dispatchers are read-only exactly in the public toolset, since they
     then cannot write."""
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     source = _source_tools()
     expected = set(source)
@@ -81,7 +82,7 @@ def test_no_local_file_tools_are_served():
     dead code. This guards the deletion: reintroducing either would put a second, weaker
     way to read a file in front of the model."""
     from fastmcp import Client
-    from legumista_agent.mcp_server import _HANDLERS, build_server
+    from legumista.mcp_server import _HANDLERS, build_server
 
     async def check():
         async with Client(build_server()) as c:
@@ -97,7 +98,7 @@ def test_tool_call_returns_single_text_block():
     `paper_search` with a missing query fails inside the handler without a request, so
     this exercises the full bridge offline."""
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def check():
         async with Client(build_server()) as c:
@@ -115,7 +116,7 @@ def test_failures_reach_the_client_flagged_is_error():
     handler fails on input validation before any request is made. Valid-empty results are
     covered at the unit level in test_results.py."""
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def check():
         async with Client(build_server()) as c:
@@ -136,7 +137,7 @@ def test_every_tool_property_is_described():
 
 def _annotations(**build):
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def collect():
         async with Client(build_server(**build)) as c:
@@ -151,7 +152,7 @@ def _hints(**build):
 
 def _instructions(**build):
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def collect():
         async with Client(build_server(**build)) as c:
@@ -164,7 +165,7 @@ def test_every_tool_sets_all_three_hints_explicitly():
     destructiveHint and openWorldHint set explicitly on every tool; Anthropic requires a
     title and a read-only or destructive hint."""
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def check(**build):
         async with Client(build_server(**build)) as c:
@@ -203,7 +204,7 @@ def test_a_server_without_write_access_serves_only_tools_that_cannot_write(monke
 def test_a_local_deployment_advertises_write_capable_tools_honestly(monkeypatch):
     """Locally the hints stay honest, so a client asks before a tool that can write a
     file or file an issue."""
-    from legumista_agent import tools_report
+    from legumista import tools_report
 
     monkeypatch.delenv("LEGUMISTA_DEPLOYMENT", raising=False)
     monkeypatch.setattr(tools_report, "_app_configured", lambda: True)
@@ -218,7 +219,7 @@ def test_a_public_deployment_no_longer_overrides_the_hints(monkeypatch):
     """LEGUMISTA_DEPLOYMENT=public used to advertise every tool as read-only. The
     directories require honest hints, so a public server's write-capable tools now say
     they write, exactly as a local server's do."""
-    from legumista_agent import tools_report
+    from legumista import tools_report
 
     monkeypatch.setattr(tools_report, "_app_configured", lambda: True)
     monkeypatch.delenv("LEGUMISTA_DEPLOYMENT", raising=False)
@@ -232,7 +233,7 @@ def test_no_general_web_tools_are_served():
     """web_search scraped search engines and web_fetch fetched any URL; the Anthropic and
     OpenAI directories accept neither, so both were removed. Reading papers does not
     depend on them: read_paper fetches open-access PDFs itself."""
-    from legumista_agent.mcp_server import _HANDLERS
+    from legumista.mcp_server import _HANDLERS
 
     hints = _hints()
     assert not ({"web_search", "web_fetch"} & set(hints))
@@ -244,7 +245,7 @@ def test_no_general_web_tools_are_served():
 
 
 def test_report_data_issue_is_served_only_with_the_flag_and_an_app(monkeypatch):
-    from legumista_agent import tools_report
+    from legumista import tools_report
 
     monkeypatch.setattr(tools_report, "_app_configured", lambda: False)
     assert "report_data_issue" not in _hints(allow_report=True)
@@ -259,7 +260,7 @@ def test_listen_streams_are_off_unless_the_environment_asks(monkeypatch):
     listChanged=false; FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN still overrides."""
     import fastmcp
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     monkeypatch.setattr(fastmcp.settings, "enable_subscriptions_listen", True)
     monkeypatch.delenv("FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN", raising=False)
@@ -280,7 +281,7 @@ def test_listen_streams_are_off_unless_the_environment_asks(monkeypatch):
 
 def _call(name, args, toolset="public"):
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def go():
         async with Client(build_server(toolset=toolset)) as c:
@@ -305,7 +306,7 @@ def test_unknown_arguments_and_bad_choices_list_what_the_tool_takes():
 
 def test_numbers_sent_as_text_are_accepted(monkeypatch):
     """Some clients send "10" for an integer; that is not worth refusing."""
-    from legumista_agent import mcp_server
+    from legumista import mcp_server
     seen = {}
 
     async def fake(args):
@@ -327,7 +328,7 @@ def _wrap_with(guarded, handler):
 
 
 def test_a_crash_inside_a_tool_becomes_a_plain_error_reply(monkeypatch, caplog):
-    from legumista_agent import mcp_server
+    from legumista import mcp_server
 
     async def boom(args):
         raise KeyError("columns")
@@ -344,7 +345,7 @@ def test_every_tool_has_a_written_title_in_both_places():
     read "Ncbi Datasets". Each tool's title is written, served as the tool's title and
     in its annotations."""
     from fastmcp import Client
-    from legumista_agent.mcp_server import TITLES, build_server
+    from legumista.mcp_server import TITLES, build_server
 
     async def titles():
         async with Client(build_server(toolset="full")) as c:

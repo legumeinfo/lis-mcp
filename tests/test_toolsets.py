@@ -1,15 +1,15 @@
 """The public and full toolsets, and the served-set-aware wording of instructions and
-tool replies (legumista_agent/toolsets.py)."""
+tool replies (legumista/toolsets.py)."""
 import pytest
 
-from legumista_agent import toolsets
+from legumista import toolsets
 
 
 def test_the_public_toolset_is_a_fixed_allowlist_of_existing_read_only_tools():
     """The hosted server's toolset is what the directory listings describe. A tool added
     to the codebase must not join it silently, and none of its tools may write files."""
-    from legumista_agent import tools_report
-    from legumista_agent.mcp_server import served_tools
+    from legumista import tools_report
+    from legumista.mcp_server import served_tools
     real = tools_report._app_configured
     tools_report._app_configured = lambda: True
     try:
@@ -29,7 +29,7 @@ def test_the_toolset_alone_decides_writes():
     """There is no write flag: public never writes, full always may."""
     import inspect
 
-    from legumista_agent import mcp_server
+    from legumista import mcp_server
     assert toolsets.writes("full") and not toolsets.writes("public")
     for fn in (mcp_server.served_tools, mcp_server.build_server, mcp_server.serve):
         assert "allow_write" not in inspect.signature(fn).parameters, fn.__name__
@@ -38,7 +38,7 @@ def test_the_toolset_alone_decides_writes():
 
 
 def test_an_unknown_toolset_is_refused():
-    from legumista_agent.mcp_server import served_tools
+    from legumista.mcp_server import served_tools
     with pytest.raises(ValueError):
         served_tools("everything")
     with pytest.raises(SystemExit):
@@ -112,7 +112,7 @@ def test_hints_name_only_served_tools():
 
 
 def test_build_server_records_what_it_serves():
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
     build_server(toolset="public")
     assert toolsets.is_served("lis_find") and not toolsets.is_served("tabix_index")
     build_server(toolset="full")
@@ -120,7 +120,7 @@ def test_build_server_records_what_it_serves():
 
 
 def test_a_missing_index_points_to_writes_only_where_they_exist():
-    from legumista_agent import tools_pysam
+    from legumista import tools_pysam
     toolsets.set_served(toolsets.PUBLIC_TOOLS)
     assert "tabix_index" not in tools_pysam._index_route()
     assert "lis_files" in tools_pysam._index_route()
@@ -133,7 +133,7 @@ def test_the_public_instructions_name_no_full_only_tool():
 
     from fastmcp import Client
 
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def instructions():
         async with Client(build_server(toolset="public")) as c:
@@ -153,7 +153,7 @@ def test_no_string_names_a_tool_the_full_server_lacks():
     import pathlib
     import re
     from fastmcp import Client
-    from legumista_agent.mcp_server import build_server
+    from legumista.mcp_server import build_server
 
     async def names():
         async with Client(build_server(toolset="full")) as c:
@@ -165,7 +165,7 @@ def test_no_string_names_a_tool_the_full_server_lacks():
     tool_shaped = re.compile(
         r"\b(?:lis|mine|ncbi|openalex|europepmc|biorxiv|web|paper|read|verify|sra|"
         r"fasta|tabix|extract|jbrowse|gcv|report)_[a-z_]+\b")
-    package = pathlib.Path(__file__).resolve().parents[1] / "legumista_agent"
+    package = pathlib.Path(__file__).resolve().parents[1] / "legumista"
     stale = []
     for path in sorted(package.glob("*.py")):
         tree = ast.parse(path.read_text())

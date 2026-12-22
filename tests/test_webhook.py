@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from legumista_agent import webhook as W
+from legumista import webhook as W
 
 SECRET = "s3cret-shared-with-github"
 

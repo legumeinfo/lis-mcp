@@ -11,7 +11,7 @@ Two toolsets:
 
 The toolset is the only thing that decides writes: there is no separate write flag.
 
-The instructions (`prompts/tools_native.md`) and the hints tool replies carry ("->
+The instructions (`instructions.md`) and the hints tool replies carry ("->
 read_paper") must name only tools the server actually serves, or the model is sent
 to a dead end. Both are written against *capabilities*: a slot such as `{{lit.doi}}`
 renders as the tool's name when it is served and as a description of what to use from
@@ -113,8 +113,8 @@ CAPABILITIES: dict[str, tuple[str, str]] = {
     "ncbi.assembly": ("ncbi_datasets", "another connector's NCBI assembly search"),
     "ncbi.sra": ("ncbi_entrez", "another connector's SRA or Entrez search"),
     "ncbi.gene": ("ncbi_entrez", "another connector's NCBI Gene search"),
-    "index": ("tabix_index", "Legumista run locally with write access, which can build "
-                             "indexes"),
+    "index": ("tabix_index", "Legumista run locally with the full toolset, which can "
+                             "build indexes"),
 }
 
 

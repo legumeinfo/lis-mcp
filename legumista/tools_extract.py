@@ -26,10 +26,10 @@ import hashlib
 import os
 
 from . import genes as G
-from .results import count_phrase, fail
+from .results import _cap, count_phrase, fail
 from .tool import Tool
 from .tools_catalog import controller
-from .tools_native import _cap, _sandbox_path
+from .workspace import _sandbox_path
 from .tools_pysam import (MAX_FILE_BYTES, MAX_SEQ, READ_FILE_BYTES, _run_worker,
                           _worker_error)
 

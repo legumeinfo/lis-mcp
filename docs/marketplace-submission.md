@@ -78,7 +78,7 @@ These apply to both directories. Both reviews look at whatever the public server
 
 ### 3.1 The `tabix_index` write gate (bug)
 
-- [x] **[A+O]** `_tabix_index` (`legumista_agent/tools_pysam.py:962`) never checks `allow_write`.
+- [x] **[A+O]** `_tabix_index` (`legumista/tools_pysam.py`) never checks `allow_write`.
   - `read_only=not allow_write` (line 1058) only changes the label the tool advertises.
   - I reproduced it on 2026-12-14 against a scratch copy: with `allow_write=False`, the tool was still served, still labelled read-only, created `<file>.gz` and overwrote an existing `<file>.gz.tbi`. The cause is `force=True` at line 978.
   - `samtools` and `bcftools` are gated correctly, in `_dispatch` at line 863.
@@ -90,7 +90,7 @@ These apply to both directories. Both reviews look at whatever the public server
 
 ### 3.2 Honest annotations on every tool
 
-- [x] **[A+O]** Remove the `or public` override at `legumista_agent/mcp_server.py:124`. With 3.1 and 3.3 done, every tool the public server lists is read-only, so the label stays true and public users still aren't asked for permission.
+- [x] **[A+O]** Remove the `or public` override at `legumista/mcp_server.py`. With 3.1 and 3.3 done, every tool the public server lists is read-only, so the label stays true and public users still aren't asked for permission.
 - [x] **[O]** Set `destructiveHint` and `openWorldHint` explicitly on every tool (G 6.3). Done: closed-world are `lis_find`, `lis_files`, `lis_synteny`, every `mine_*` tool and `tabix_index`. Everything else is open-world, including `lis_gene`, `extract_features`, `jbrowse_link` and `gcv_link`, because a gene selector may ask NCBI. Destructive only when writes are on: `samtools`, `bcftools`, `tabix_index`. The reasoning is in the code (`Tool.open_world`, `_CLOSED_WORLD` in `tools_lis.py`).
   - For a read-only tool, `destructiveHint` is `false`.
   - `openWorldHint` should be `true` for tools that reach outside services or arbitrary addresses: NCBI and EDirect, OpenAlex, Crossref, Europe PMC, Unpaywall, `read_paper`, and the htslib tools when given a URL.
@@ -98,12 +98,12 @@ These apply to both directories. Both reviews look at whatever the public server
 - [x] **[A]** Keep a `title` on every tool. A test now checks it. Since 2026-12-21 each title is written (`TITLES` in `mcp_server.py`, served as the tool's title and in its annotations) instead of FastMCP's derived "Ncbi Datasets" or "Lis Find"; a test requires one for every tool.
 - [x] **[A+O]** Every tool description must match what the tool does. **[O]** It must also say what the tool is for, when to use it, and its limits and side effects (G 6.1). Done 2026-12-21: the 22 public descriptions and their argument texts read as served. Each says what the tool is for, its limits and that it writes nothing; one argument text was corrected (`read_region`'s `path` listed `.bai`, which it does not read). Originally: review the 33 public descriptions against this, especially `samtools`, `bcftools` and `extract_features`, whose wording depends on the toolset. Most of the per-tool detail moved into the descriptions on 2026-12-21 (§3.5), so this review is now a read-through rather than a rewrite.
 
-### 3.3 Web tools off on the official server, on for self-hosters
+### 3.3 Web tools removed
 
 - [x] **[A+O]** Remove `web_search` and `web_fetch`. Done 2026-12-21: both tools, `legumista_agent/tools_local.py`, the `ddgs` dependency and every mention in the instructions and docs are gone, for self-hosted servers too. (An earlier `LEGUMISTA_WEB_TOOLS` switch was dropped in favour of this.) The reasons:
   - **`web_search`** used `ddgs`, which scraped search engines rather than calling an official API. OpenAI's G 3.5(a) forbids this outright, and it's hard to defend under Anthropic's "own or legitimately proxied APIs" rule.
   - **`web_fetch`** fetched any URL as text. It couldn't read PDFs: it decoded them as UTF-8 and returned garbage. `read_paper` reads open-access PDFs, and never depended on `web_fetch`.
-- [x] **[A+O]** Make the server instructions match the tools actually served. The web-tool lines are removed from `legumista_assets/prompts/tools_native.md`, and the section is now titled "Literature".
+- [x] **[A+O]** Make the server instructions match the tools actually served. The web-tool lines are removed from the instructions (now `legumista/instructions.md`), and the section is now titled "Literature".
 - [x] **[A+O] Judgement call:** `read_paper` also fetches any URL you pass as `url`. Decided 2026-12-21: on the public server it stays open to any public host but returns **only PDFs**, which is what keeps it a paper reader rather than a general web fetch (OpenAI G 3.5). To reach as many papers as possible within that, an article's web page is now read as the PDF it names in `citation_pdf_url` (the tag publishers set so Google Scholar finds the PDF), and a DOI with no open-access copy listed by OpenAlex or Unpaywall is tried at its publisher's page the same way. Checked live on Frontiers and PLOS article pages. The full toolset also reads any other web page as text. Say in both submissions that `url` serves papers found by other connectors. Originally: Consider limiting that parameter on the public server to the hosts OpenAlex and Unpaywall return, or to an allowlist. `LEGUMISTA_PYSAM_ALLOWED_URLS` sets a pattern you could follow. Otherwise, explain in both submissions why it's needed.
 
 ### 3.4 Other server points
@@ -114,7 +114,7 @@ These apply to both directories. Both reviews look at whatever the public server
 
 ### 3.5 Public and full toolsets
 
-- [x] **[A+O]** `legumista_agent/toolsets.py`: `public` is a fixed allowlist of 23 read-only tools; `full` is everything, and writes into the workspace. The toolset alone decides writes: the `--allow-write` flag is gone, and there is no `--read-only`. `report_data_issue` is full-only (`--allow-report` with `public` is refused). HTTP defaults to `public`, stdio to `full`; `LEGUMISTA_TOOLSET` or `--toolset` overrides. A tool added to the code is not public until its name is added to the allowlist. Tests: `tests/test_toolsets.py`, `tests/test_cli.py`.
+- [x] **[A+O]** `legumista/toolsets.py`: `public` is a fixed allowlist of 23 read-only tools; `full` is everything, and writes into the workspace. The toolset alone decides writes: the `--allow-write` flag is gone, and there is no `--read-only`. `report_data_issue` is full-only (`--allow-report` with `public` is refused). HTTP defaults to `public`, stdio to `full`; `LEGUMISTA_TOOLSET` or `--toolset` overrides. A tool added to the code is not public until its name is added to the allowlist. Tests: `tests/test_toolsets.py`, `tests/test_cli.py`.
   - Why: writes on a hosted server need a shared or per-conversation workspace, and labelling persistent scratch files read-only would likely fail OpenAI's §6.3 ("persisting artifacts"). Keeping writes local avoids both. The public toolset can stay fixed while new tools are added to `full`.
   - Kept public, because no official hosted connector covers them as used here (checked 2026-12-21): OpenAlex's own connector (`mcp.openalex.org`, by OurResearch) is in Claude's directory but needs each user's OAuth sign-in and daily budget, fetches no PDFs, and is "coming soon" for ChatGPT. NCBI/NLM publish no MCP server; Claude has Anthropic's PubMed connector, and OpenAI's Life Science Research plugin calls NCBI APIs from Codex skills, without SRA. Candidates to move to `full` later: `paper_search`, `ncbi_datasets`, `ncbi_entrez`.
 - [x] **[A+O]** The instructions are a template rendered for the tools served: line and block markers (`requires`, `any`, `unless`) and capability slots (`{{lit.doi}}`) that name the tool when served and otherwise point to another connector. Tool replies word their follow-up hints the same way (`toolsets.hint`). Tests check, for every toolset and setting, that the instructions name every served tool and no other, stay within budget, and keep the Rules, the section on moving between sources and the routing table within 4,096 characters; and that every description fits in 4,096 characters and names no unserved tool.
@@ -150,7 +150,7 @@ These are changes to mcp.legumeinfo.org. Each needs explicit approval from whoev
 ## 5. Pages to publish
 
 - [ ] **[A+O] Privacy policy (HTTPS URL).** Draft 2026-12-21: `docs/privacy-policy.md`, awaiting approval; operator NCGR, contact mwiese@ncgr.org, effective 2027-01-01, logs kept 14 days. Open: where to publish, and how the 14 days is enforced. `compose.yaml` now rotates the container log by size (5 files of 10 MB), but Docker cannot rotate by age, so with little traffic a line could outlive 14 days. It must cover what you collect, how you use it, how you store it and how long you keep it, who else receives data, and a contact. Write it from what the code actually does:
-  - **The request log.** According to `legumista_agent/request_log.py`, it records each caller's IP address as reported by Cloudflare, the browser string, the JSON-RPC method and the tool name.
+  - **The request log.** According to `legumista/request_log.py`, it records each caller's IP address as reported by Cloudflare, the browser string, the JSON-RPC method and the tool name.
   - **Cloudflare**, which sits in front of the server.
   - **Outside services that receive users' queries:** NCBI and EDirect, OpenAlex, Crossref (including the contact email sent for the polite pool), Europe PMC, Unpaywall, and remote data hosts reached through htslib.
   - **How long logs are kept.** Not determined: check the production setup.

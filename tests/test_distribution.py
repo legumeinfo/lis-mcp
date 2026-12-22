@@ -48,14 +48,15 @@ def test_dockerfile_smoke_check_names_only_tools_that_exist():
     reverse is deliberately not required, because the list is a hand-picked smoke sample,
     not an inventory."""
     import re
-    from legumista_agent.tools_lis import lis_tools
-    from legumista_agent.tools_mine import mine_tools
-    from legumista_agent.tools_native import native_tools
-    from legumista_agent.tools_pysam import bio_tools
-    from legumista_agent.tools_verify import verify_tools
-    from legumista_agent.tools_function import function_tools
+    from legumista.tools_lis import lis_tools
+    from legumista.tools_mine import mine_tools
+    from legumista.tools_literature import literature_tools
+    from legumista.tools_ncbi import ncbi_tools
+    from legumista.tools_pysam import bio_tools
+    from legumista.tools_verify import verify_tools
+    from legumista.tools_function import function_tools
 
-    served = {t.name for t in (native_tools() + lis_tools() + function_tools()
+    served = {t.name for t in (literature_tools() + ncbi_tools() + lis_tools() + function_tools()
                                + mine_tools() + bio_tools()
                                + verify_tools())}
     text = (ROOT / "Dockerfile").read_text()

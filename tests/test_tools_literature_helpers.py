@@ -1,10 +1,11 @@
-"""tools_native pure-helper tests — the DOI/abstract/formatting utilities and the SSRF
-guard, none of which need the network (the SSRF checks use literal IPs, which resolve
-locally). Complements test_tools_native.py, which covers the workspace sandbox + grep."""
+"""Pure-helper tests: the literature tools' DOI/abstract/formatting utilities, the
+result cap, and the SSRF guard (net), none of which need the network (the SSRF checks
+use literal IPs, which resolve locally)."""
 import pytest
 
-from legumista_agent import tools_native as N
-from legumista_agent.tools_native import BlockedURLError, _validate_url
+from legumista import net, results
+from legumista import tools_literature as N
+from legumista.net import BlockedURLError, _validate_url
 
 
 # --- identifier / text helpers -------------------------------------------------------
@@ -43,9 +44,9 @@ def test_fmt_renders_results_with_overflow_and_fallbacks():
 
 
 def test_cap_truncates_over_limit(monkeypatch):
-    monkeypatch.setattr(N, "MAX_CHARS", 8)
-    assert N._cap("short") == "short"
-    capped = N._cap("x" * 20)
+    monkeypatch.setattr(results, "MAX_CHARS", 8)
+    assert results._cap("short") == "short"
+    capped = results._cap("x" * 20)
     assert capped.startswith("x" * 8) and "truncated to 8 chars" in capped
 
 
@@ -60,7 +61,7 @@ def test_cap_truncates_over_limit(monkeypatch):
     ("8.8.8.8", False),           # public -> allowed
 ])
 def test_ip_is_blocked(ip, blocked):
-    assert N._ip_is_blocked(ip) is blocked
+    assert net._ip_is_blocked(ip) is blocked
 
 
 def test_validate_url_enforces_public_http_only():
