@@ -1,8 +1,8 @@
 # Container distribution of the legumista MCP server (stdio by default).
 #
-# The primary distribution channel is PyPI + `uvx` (see README "Wiring it into an MCP
-# client"); this image is the secondary, container channel. The OCI label lets the official
-# MCP Registry verify an `oci` package entry pointing at a pushed image.
+# The primary distribution channel is PyPI + `uvx` (see docs/self-hosting.md, "Run it on
+# your computer"); this image is the secondary, container channel. The OCI label lets the
+# official MCP Registry verify an `oci` package entry pointing at a pushed image.
 #
 #   docker build -t legumista .
 #   docker run --rm -i legumista                       # stdio; -i keeps stdin open
