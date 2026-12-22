@@ -386,7 +386,7 @@ the reports.
 
 ## Development
 
-Work on the server itself needs Python 3.11 or later, outside Docker:
+Work on the server itself needs Python 3.12 or later, outside Docker:
 
 ```bash
 pip install -e . pytest

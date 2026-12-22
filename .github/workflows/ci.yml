@@ -3,34 +3,23 @@ on:
   push:
   pull_request:
 
+# The suite runs inside the Docker image, the environment the server is deployed in: its
+# NCBI programs, DSCensor and Python. Tests that depend on what is installed (which tools
+# are served, the Dockerfile's own checks, the length of the served instructions) then
+# test the deployed setup rather than the runner's.
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
+      - name: Build the image
+        run: docker build -t lis-mcp:ci .
 
-      # DSCensor is not on PyPI yet; without it the catalog-backed tests skip (-rs lists them).
-      - name: Check out DSCensor (legumista-interop branch)
-        uses: actions/checkout@v4
-        with:
-          repository: legumeinfo/microservices
-          ref: legumista-interop
-          path: _deps/microservices
-
-      - name: Install
+      # As the image's unprivileged user, as in production. pytest is not in the image,
+      # so it goes to a scratch directory; the conftest blocks the network for the tests.
+      - name: Test inside the image
         run: |
-          python -m pip install --upgrade pip
-          pip install -e . pytest pyyaml
-
-      - name: Test (offline; conftest blocks the network)
-        env:
-          LIS_MCP_DSCENSOR_PATH: ${{ github.workspace }}/_deps/microservices/dscensor
-        run: python -m pytest -q -rs
+          docker run --rm --entrypoint sh -e HOME=/tmp lis-mcp:ci -c '
+            pip install --quiet --disable-pip-version-check --target /tmp/pytest pytest &&
+            cd /src && PYTHONPATH=/tmp/pytest python -m pytest -q -rs -p no:cacheprovider'

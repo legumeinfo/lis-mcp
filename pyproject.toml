@@ -7,7 +7,7 @@ name = "lis-mcp"
 version = "0.4.0"
 description = "The official Legume Information System (LIS) MCP server: the LIS Data Store catalog, InterMine queries, scholarly literature, NCBI, and samtools/bcftools."
 readme = "README.md"
-requires-python = ">=3.11"          # 3.11+ baseline (tomllib, stdlib typing features)
+requires-python = ">=3.12"          # the Docker image's Python, the one CI tests
 license = "MIT"                     # SPDX expression; full text in LICENSE
 authors = [{name = "Matt Wiese"}]
 keywords = [
@@ -19,7 +19,6 @@ classifiers = [
     # forbids pairing a license classifier with the SPDX `license` expression
     # above (newer setuptools errors out). The SPDX expression is canonical.
     "Development Status :: 4 - Beta",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
     "Intended Audience :: Science/Research",

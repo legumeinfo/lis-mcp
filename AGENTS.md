@@ -249,19 +249,25 @@ parameter descriptions, and tool output.
 
 ## Contributing
 
-- **Dev install:** `pip install -e . pytest` (Python ≥3.11).
+- **Dev install:** `pip install -e . pytest` (Python ≥3.12, the image's version, which CI tests).
 - **DSCensor** is not on PyPI yet. `scripts/fetch-dscensor.sh` clones the
   `legumista-interop` branch of `legumeinfo/microservices` into `_deps/` (gitignored),
-  where `tests/conftest.py` and CI look; or point `LIS_MCP_DSCENSOR_PATH` at a
+  where `tests/conftest.py` looks; or point `LIS_MCP_DSCENSOR_PATH` at a
   checkout's `dscensor/` subdirectory. Without it the `lis_*` tools report the catalog as
   unavailable rather than failing, and the test suite stops rather than skip about 290
   catalog-backed tests (`LIS_MCP_TEST_WITHOUT_DSCENSOR=1` runs without them).
 - **Tests:** `python -m pytest -q` (suite in `tests/`). Every test is offline, and
   `tests/conftest.py` enforces it: a test that opens a TCP connection or resolves a
-  hostname fails.
-- **CI:** `.github/workflows/ci.yml` runs the tests on Python 3.11 and 3.12, with FastMCP
-  4.2.7 or later (4.x), with a DSCensor checkout, for every push and pull request. Keep
-  them green.
+  hostname fails. Some tests check the toolset as deployed, so they need NCBI's
+  `datasets` and EDirect on the PATH, as in the image. To run the suite exactly as CI
+  does, inside the image:
+
+  ```bash
+  docker build -t lis-mcp:ci .
+  docker run --rm --entrypoint sh -e HOME=/tmp lis-mcp:ci -c 'pip install -q --target /tmp/pytest pytest && cd /src && PYTHONPATH=/tmp/pytest python -m pytest -q -p no:cacheprovider'
+  ```
+- **CI:** `.github/workflows/ci.yml` builds the Docker image and runs the tests inside it,
+  as the image's unprivileged user, for every push and pull request. Keep them green.
 - **Evaluations:** `evals/` measures answer quality with a real model (see
   `evals/README.md`). It is not part of the test suite.
 - Licensed MIT (see [`LICENSE`](LICENSE)).

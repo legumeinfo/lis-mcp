@@ -20,8 +20,8 @@ import pytest
 # Resolved here, before any test module imports lis_mcp.tools_catalog (which reads
 # LIS_MCP_DSCENSOR_PATH once, at import).
 _REPO = Path(__file__).resolve().parent.parent
-_DEFAULT_DSCENSOR = _REPO / "_deps" / "microservices" / "dscensor"   # CI's path, and
-                                                                      # scripts/fetch-dscensor.sh's
+_DEFAULT_DSCENSOR = _REPO / "_deps" / "microservices" / "dscensor"   # where
+                                                                      # scripts/fetch-dscensor.sh clones it
 _OPT_OUT = "LIS_MCP_TEST_WITHOUT_DSCENSOR"
 
 

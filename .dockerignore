@@ -9,6 +9,18 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
-*.egg-info/
-build/
-dist/
+*.egg-info
+build
+dist
+
+# Secrets and local notes never enter the image: COPY . /src would bake them into a layer
+# that anyone holding the image can read, whatever the file's permissions.
+.env
+.env.*
+!.env.example
+*.pem
+GENE_FUNCTIONS.md
+# Local tool settings and checkouts: .claude/settings.local.json holds personal settings,
+# and _deps/ is a developer's DSCensor checkout (the image clones its own).
+.claude
+_deps
