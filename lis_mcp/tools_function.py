@@ -16,7 +16,9 @@ own gene only.
 import asyncio
 import re
 
-from . import tools_mine, toolsets
+from . import packets, tools_mine, toolsets
+from . import records as shared
+from .packets import attempt, cite, projection
 from .results import _cap, count_phrase
 from .tool import Tool
 from .tools_catalog import (_taxon_index, catalog_stamp, catalog_unavailable, controller,
@@ -176,11 +178,140 @@ def _absence(ctl, records):
             "descriptions (not curated).")
 
 
-def _overview(ctl, records, floor):
+def _question(rec, mode, args, floor):
+    rec.query(mode, **{k: args.get(k) for k in ("gene", "taxon", "query", "trait", "family")},
+              min_confidence=floor, sort="species" if mode == "overview" else
+              "relevance" if args.get("query") else "registry_order")
+    return shared.catalog(rec)
+
+
+def _add_function(rec, src, abbrev, record, context, match="not_applicable"):
+    """One curated record. It is direct evidence for its own gene; `context` says how that
+    gene relates to the one asked about."""
+    traits = [{"label": t.get("name") or t.get("id"), "accession": packets.text(t.get("id")),
+               "relation": packets.text(t.get("relation")),
+               "relation_id": packets.text(t.get("relation_id")),
+               "quality": packets.text(t.get("quality")),
+               "quality_id": packets.text(t.get("quality_id"))}
+              for t in record.get("traits") or [] if t.get("name") or t.get("id")]
+    references = [{"citation": packets.text(r.get("citation")),
+                   "ids": cite("doi", r.get("doi"), "publication")
+                   + cite("pmid", r.get("pmid"), "publication")}
+                  for r in record.get("references") or []]
+    who = shared.gene_named(record["gene"])
+    who["taxon"] = who["taxon"] or shared.abbreviation_taxon(abbrev)
+    grade = record.get("confidence")
+    rec.add("function", src, locator=f"gene_functions/{abbrev} {record['gene']}", **who,
+            symbols=[s for s in record.get("symbols") or [] if s],
+            symbol_long=record.get("symbol_long"), paper_id=record.get("pub_name"),
+            classical_locus=record.get("classical_locus"), traits=traits,
+            evidence_basis="related" if context in ("pangene", "family") else "direct",
+            context=context, confidence=grade if isinstance(grade, int) else None,
+            statement=record.get("synopsis"), references=references,
+            comments=[str(c) for c in record.get("comments") or [] if c], match=match)
+
+
+def _note_hidden(rec, hidden, floor):
+    if hidden:
+        rec.note("records.below_confidence", f"{hidden} record(s) below confidence {floor} are "
+                 "left out; min_confidence=1 includes them.", "info")
+
+
+@projection
+def _project_overview(rec, args, ctl, by_species, floor):
+    """lis_gene_function without a question: the registry's coverage by species."""
+    src = _question(rec, "overview", args, floor)
+    for abbrev, (total, kept) in by_species.items():
+        rec.add("function_overview", src, scope=_species(ctl, abbrev), counts=[
+            {"category": "curated", "count": total, "unit": "record"},
+            {"category": f"confidence >= {floor}", "count": kept, "unit": "record"}])
+    rec.page("species", len(by_species))
+
+
+@projection
+def _project_context(rec, args, gene, floor, own, hidden, ids, lookup_error, more=None):
+    """lis_gene_function for one gene: records on it, on its pangene set, and on its
+    family, each marked with which. `more` is (pangene records, family records, families,
+    pangene sets, error), when legumemine was asked."""
+    src = _question(rec, "gene", args, floor)
+    known = sorted({r["gene"] for _a, r in own})
+    tried = [attempt("symbol", "hit" if known else "miss", src, known,
+                     "gene ID, published ID, symbol or classical locus of a curated record")]
+    mine = None
+    if not known:
+        mine = shared.mine(rec, tools_mine.MINE, lookup_error)
+        tried.append(attempt("id", "failed" if lookup_error else "hit" if ids else "miss", mine,
+                             ids))
+    rec.resolve(0, gene, tried, ids)
+    for abbrev, record in own:
+        if _confidence_ok(record, floor):
+            _add_function(rec, src, abbrev, record, "gene")
+    _note_hidden(rec, hidden, floor)
+    total = len(own) - hidden
+    if more:
+        same_pan, same_fam, families, pangenes, err = more
+        mine = shared.mine(rec, tools_mine.MINE, err)
+        if not err:
+            for abbrev, record in same_pan:
+                _add_function(rec, [src, mine], abbrev, record, "pangene")
+            for abbrev, record in same_fam:
+                _add_function(rec, [src, mine], abbrev, record, "family")
+            total += len(same_pan) + len(same_fam)
+            rec.note("gene.groups", "pangene set: " + (", ".join(sorted(pangenes)) or "none")
+                     + "; Legume.fam3 family: " + (", ".join(sorted(families)) or "none") + ".",
+                     "info", source=mine)
+    if not total:
+        rec.note("function.not_curated", "no curated record: that is not evidence of no "
+                 "function.", "info")
+    rec.page("record", total if more is None or not more[4] else None,
+             end="unknown" if more and more[4] else None)
+
+
+@projection
+def _project_unread(rec, args, floor, error):
+    """A family search whose membership could not be read: no count may stand."""
+    _question(rec, "family", args, floor)
+    shared.mine(rec, tools_mine.MINE, error)
+    rec.refuse("source.unavailable", "gene family membership could not be read, so which "
+               "records are in the family is unknown.", retryable=True)
+
+
+@projection
+def _project_found(rec, args, floor, page, total, offset, hidden, partial, families):
+    """lis_gene_function's search and family modes."""
+    mode = "family" if families else "search"
+    src = [_question(rec, mode, args, floor)]
+    if families:
+        src.append(shared.mine(rec, tools_mine.MINE))
+        rec.resolve(0, args["family"].strip(), [attempt("family", "hit", src[1], families)],
+                    families)
+    for abbrev, record in page:
+        _add_function(rec, src, abbrev, record, mode,
+                      "not_applicable" if not args.get("query") else
+                      "some_words" if partial else "all_words")
+    if partial and total:
+        rec.note("match.some_words", "no record holds every word asked; these hold at least "
+                 "half of them.")
+    _note_hidden(rec, hidden, floor)
+    if not total:
+        rec.note("function.not_curated", "no curated record: that is not evidence of no "
+                 "function.", "info")
+    rec.page("record", total, offset, pageable=True)
+
+
+@projection
+def _project_no_taxon(rec, args, match, floor):
+    _question(rec, "search" if args.get("query") or args.get("trait") else "overview", args,
+              floor)
+    shared.unknown_taxon(rec, match, "record")
+
+
+def _overview(ctl, records, floor, args=None):
     by_species = {}
     for abbrev, record in records:
         total, kept = by_species.get(abbrev, (0, 0))
         by_species[abbrev] = (total + 1, kept + _confidence_ok(record, floor))
+    _project_overview(args or {}, ctl, by_species, floor)
     lines = [f"Curated gene functions — the LIS Gene Function Registry: {len(records):,} "
              f"records, {sum(k for _t, k in by_species.values()):,} at confidence "
              f">= {floor}  {catalog_stamp(ctl)}"]
@@ -216,12 +347,12 @@ def _own(records, text):
     return [(a, r) for a, r in records if low in set(names(r))]
 
 
-def _gene_context(ctl, records, gene, floor):
+def _gene_context(ctl, records, gene, floor, args):
     """Records on the gene, on its pangene set, and in its Legume.fam3 family."""
     text = gene.strip()
     own = _own(records, text)
     ids = sorted({r["gene"] for _a, r in own})
-    notes = []
+    notes, err = [], ""
     if not ids:
         ids, err = tools_mine.lookup_genes(text)
         if err:
@@ -241,11 +372,13 @@ def _gene_context(ctl, records, gene, floor):
         lines.append(f"({hidden} record(s) below confidence {floor} not shown; pass "
                      "min_confidence=1 to include them.)")
     if not ids:
+        _project_context(args, text, floor, own, hidden, ids, err)
         lines += notes or [f"{text!r} is neither a curated gene or symbol nor a gene "
                            "legumemine knows, so it has no family or pangene here."]
         lines.append(_absence(ctl, records))
         return "\n".join(lines)
 
+    looked = err
     curated_ids = sorted({r["gene"] for _a, r in records})
     groups, err = _groups_of(sorted(set(curated_ids) | set(ids)))
     query = [groups.get(g.lower(), {"families": {}, "pangenes": set()}) for g in ids]
@@ -269,6 +402,8 @@ def _gene_context(ctl, records, gene, floor):
     same_pan = related("pangenes")
     pan_genes = {r["gene"].lower() for _a, r in same_pan}
     same_fam = [(a, r) for a, r in related("families") if r["gene"].lower() not in pan_genes]
+    _project_context(args, text, floor, own, hidden, ids, looked,
+                     (same_pan, same_fam, families, pangenes, err))
     if err:
         lines += ["\n" + err, _EVIDENCE.format(doi=toolsets.ref("lit.doi", "read_paper"))]
         return "\n".join(lines)
@@ -340,6 +475,7 @@ def _search(args) -> str:
     if taxon:
         match = resolve_taxon(taxon, ctl)
         if not match.ok:
+            _project_no_taxon(args, match, floor)
             return f"{match.problem()}\n{catalog_stamp(ctl)}"
         note = match.note()
         wanted = {a for a, (g, s) in _taxon_index(ctl)["abbrevs"].items()
@@ -348,10 +484,10 @@ def _search(args) -> str:
     if gene and (query or trait or family):
         return "error: pass 'gene' alone (with taxon or min_confidence at most)."
     if gene:
-        out = _gene_context(ctl, records, gene, floor)
+        out = _gene_context(ctl, records, gene, floor, args)
         return _cap(f"{note}\n{out}" if note else out)
     if not (query or trait or family):
-        out = _overview(ctl, records, floor)
+        out = _overview(ctl, records, floor, args)
         return _cap(f"{note}\n{out}" if note else out)
 
     title = "; ".join(f"{k} {v!r}" for k, v in
@@ -359,7 +495,7 @@ def _search(args) -> str:
                        ("taxon", taxon)) if v)
     head = [f"Curated gene functions — {title} [LIS Gene Function Registry]  "
             f"{catalog_stamp(ctl)}"]
-    hits = records
+    hits, fams = records, []
     if family:
         fams, err = _family_ids(ctl, records, family)
         if err and not fams:
@@ -367,6 +503,7 @@ def _search(args) -> str:
         groups, gerr = _groups_of(sorted({r["gene"] for _a, r in records}))
         if err or gerr:
             # Membership unread is membership unknown: no count may stand as a finding.
+            _project_unread(args, floor, gerr or err)
             return _cap("\n".join(head + [gerr or f"NOT CHECKED — legumemine failed "
                                            f"({err.removeprefix('error: ')})."]))
         head.append("Legume.fam3 family: " + ", ".join(fams) + " — homologs across "
@@ -392,6 +529,7 @@ def _search(args) -> str:
     offset = max(0, int(args.get("offset") or 0))
     size = max(1, min(int(args.get("max_results") or PAGE), 50))
     page = shown_all[offset:offset + size]
+    _project_found(args, floor, page, len(shown_all), offset, hidden, partial, fams)
     if partial and shown_all:
         head.append(f"No record holds every word of {query!r}; these hold at least half "
                     "of them, most first. Read each for fit.")

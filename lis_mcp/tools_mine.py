@@ -32,9 +32,10 @@ are handled once:
    that have none. Routing them by name produced a 404 the model reads as an outage, so
    the catalog's published mines are checked BEFORE any request (see `_known_mines`).
 
-Merged results are cached for paging, bounded by row count (`_merged_result`); small
-lookups are memoized for the life of the process (`_cached`). Errors are never cached, so
-a retry retries.
+Merged results are cached for paging, bounded by row count (`_merged_result`), and small
+lookups by number (`_cached`). Both expire after CACHE_SECONDS and with the catalog they
+were routed by, and keep the time their mine was read. Errors are never cached, so a retry
+retries.
 
 Mine selection (`_plan`): every query goes to `MINE` (env `LIS_MCP_LIS_MINE`, default
 `legumemine`, the pan-legume mine) whenever its data model has the class queried, and to
@@ -47,14 +48,17 @@ import asyncio
 import os
 import re
 import threading
+import time
 import urllib.parse
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from itertools import zip_longest
 from xml.sax.saxutils import escape, quoteattr
 
-from . import tools_catalog
+from . import packets, records, tools_catalog
 from .net import _get, _validate_url
+from .packets import attempt, cite, projection
 from .results import MAX_CHARS, _cap, count_phrase
 from .tool import Tool
 
@@ -108,24 +112,43 @@ def _url(mine: str, xml: str, fmt: str, size: int = None, start: int = 0) -> str
 #
 # ONLY successes are cached. Caching an error would turn a transient outage into a
 # permanent one for this process, and the "retry later" advice we hand back would be a lie.
-_CACHE: dict = {}
+#
+# LIS reloads a mine in place, under the same URL, so an answer kept for the life of the
+# process could outlive the release it came from. Each is kept CACHE_SECONDS at most.
+CACHE_SECONDS = float(os.environ.get("LIS_MCP_MINE_CACHE_SECONDS", str(6 * 3600)))
+CACHE_ENTRIES = 2000
+_CACHE: "OrderedDict" = OrderedDict()       # key -> (stored at, value)
 _CACHE_LOCK = threading.Lock()
+
+
+def _epoch():
+    """The catalog that routes queries to mines; answers cached under another are not
+    used."""
+    return id(tools_catalog._STATE.get("controller"))
+
+
+def _fresh(stored_at) -> bool:
+    return time.monotonic() - stored_at < CACHE_SECONDS
 
 
 def _cached(key, compute):
     """Memoize `compute()` under `key`, unless it reports failure.
 
     `compute` returns (value, cacheable); the miss is recomputed every time when
-    `cacheable` is false. Same shape as tools_catalog's lazy load: a plain dict behind a
+    `cacheable` is false, and after CACHE_SECONDS. Same shape as tools_catalog's lazy load: a plain dict behind a
     lock, since the values are immutable results and the cost of a double-compute race is
     one extra request, not corruption."""
+    key = (_epoch(), key)
     with _CACHE_LOCK:
-        if key in _CACHE:
-            return _CACHE[key]
+        if key in _CACHE and _fresh(_CACHE[key][0]):
+            return _CACHE[key][1]
     value, cacheable = compute()
     if cacheable:
         with _CACHE_LOCK:
-            _CACHE[key] = value
+            _CACHE[key] = (time.monotonic(), value)
+            _CACHE.move_to_end(key)
+            while len(_CACHE) > CACHE_ENTRIES:
+                _CACHE.popitem(last=False)
     return value
 
 
@@ -215,9 +238,10 @@ def _gene_constraints(args, root="Gene"):
 
 
 def _render(title, mine, gene, rows, cols, total, size, note="", capped=False, offset=0,
-            pageable=False, size_max=500):
+            pageable=False, size_max=500, facts=None):
     """Rows as a table. Rows past ROW_BUDGET are dropped whole and counted, and a
-    `pageable` tool's reply names the offset that continues the list."""
+    `pageable` tool's reply names the offset that continues the list. `facts` learns how
+    many were shown, so a structured result is the same page."""
     if not rows:
         return (f"{title}: no matches for {gene!r} in {mine}. The query was valid and "
                 "returned zero rows — check the identifier, or widen 'assembly'/"
@@ -232,6 +256,8 @@ def _render(title, mine, gene, rows, cols, total, size, note="", capped=False, o
         body.append(line)
         used += len(line) + 1
     cut = len(body) < len(rows)
+    if facts is not None:
+        facts.shown = len(body)
     shown = count_phrase(len(body), total, "row(s)", capped=capped or cut, start=offset)
     end = offset + len(body)
     if (total is not None and end < total) or (total is None and (capped or cut)):
@@ -287,10 +313,10 @@ def _known_mines():
 
     None is not an empty set: it means we cannot know, and callers must fall back to the
     genus guess rather than refuse everything."""
-    with _MINES_LOCK:
-        if "mines" in _KNOWN:
-            return _KNOWN["mines"]
     ctl = tools_catalog.controller()
+    with _MINES_LOCK:
+        if ("mines", _epoch()) in _KNOWN:
+            return _KNOWN["mines", _epoch()]
     mines = None
     if ctl is not None:
         # Some `resources` entries are split across several dicts (Aeschynomene's name,
@@ -307,7 +333,7 @@ def _known_mines():
         # so no taxon lists it and it must be added by hand.
         mines = found | {MINE.lower()}
     with _MINES_LOCK:
-        _KNOWN["mines"] = mines
+        _KNOWN["mines", _epoch()] = mines
     return mines
 
 
@@ -331,7 +357,9 @@ def _mine_for_taxon(taxon: str) -> str:
 def _mine_exists(mine: str) -> bool:
     """Does this mine answer? Asked only when the catalog has not heard of it.
 
-    One cheap /service/version call, cached for the process. This is what keeps the
+    One cheap /service/version call. A mine that answers, or that the server says does not
+    exist, is remembered for the process; a probe that merely failed is asked again, or an
+    outage would leave a real mine refused until restart. This is what keeps the
     catalog's incompleteness from hardening into a wrong refusal: the catalog is the
     fast path, the probe is the correction.
     """
@@ -343,8 +371,10 @@ def _mine_exists(mine: str) -> bool:
         _validate_url(url)
         _get(url, accept="text/plain")
         alive = True
-    except Exception:  # noqa: BLE001 - a 404 (or anything else) means "not usable"
+    except Exception as e:  # noqa: BLE001 - a 404 (or anything else) means "not usable"
         alive = False
+        if getattr(e, "code", None) != 404 and "404" not in str(e):
+            return False
     with _MINES_LOCK:
         _PROBED[mine] = alive
     return alive
@@ -408,12 +438,14 @@ def _gene_presence(mine, args):
     return sorted({str(r[0]) for r in rows or [] if r and r[0]}), None
 
 
-def _render_empty(title, mine, args, subject, what):
+def _render_empty(title, mine, args, subject, what, facts=None):
     """Zero rows for a gene-rooted query, explained."""
     narrowing = ", ".join(f"{k}={args[k]!r}" for k in ("assembly", "annotation")
                           if (args.get(k) or "").strip())
     scope = f" (with {narrowing})" if narrowing else ""
     ids, err = _gene_presence(mine, args)
+    if facts is not None:
+        facts.absent[mine] = (ids, err)
     if err:
         return (f"{title}: zero rows for {subject!r} in {mine}{scope}, and checking whether "
                 f"the gene exists failed ({err}). Treat the answer as unknown, not as absence.")
@@ -426,10 +458,10 @@ def _render_empty(title, mine, args, subject, what):
             "there. This is an empty result for this gene, not a failed lookup.")
 
 
-def _explain_empty(args, what):
+def _explain_empty(args, what, facts=None):
     """on_empty hook for gene-rooted tools: tell 'no such gene' from 'no rows of this kind'."""
     return lambda mine, subject: _render_empty(_TITLES.get(what, what), mine, args, subject,
-                                               what)
+                                               what, facts)
 
 
 _TITLES = {"protein records": "Proteins", "gene family assignments": "Gene families",
@@ -635,6 +667,57 @@ class _Fetched:
         self.error = ""            # the mine could not answer at all
         self.incomplete = ""       # some rows could not be fetched (kept rows are valid)
         self.respelled = ""        # the gene ID this mine answered under, if not as asked
+        self.at = packets.now()    # when it was asked: kept when the answer is cached
+
+
+class _Facts:
+    """What one query over the mines established, for a structured result: filled by
+    `_execute` and its hooks, read by the tool's projection."""
+    def __init__(self):
+        self.mines, self.fetched, self.items, self.view = [], [], [], []
+        self.offset = self.shown = 0
+        self.pending = False
+        self.error = ""            # the query was not answered; `covered` False: no mine
+        self.covered = True        # has this data, which retrying will not change
+        self.skipped = []          # (mine, reason) for a mine left out on purpose
+        self.absent = {}           # mine -> (gene IDs it has, error), when it had no rows
+        self.suggested = {}        # mine -> (trait names, error)
+        self.positions = ({}, "")  # {marker: contigs}, and why some could not be read
+
+    def page(self):
+        """[({view path: value}, mines that hold the row)] of the rows shown. A column a
+        mine left off is None."""
+        return [(dict(zip_longest(self.view, row[:len(self.view)])), held)
+                for row, held in self.items[self.offset:self.offset + self.shown]]
+
+    def sources(self, rec) -> dict:
+        """Declare each mine asked. {mine: reference}, in the order asked."""
+        refs = {}
+        for f in self.fetched:
+            refs[f.mine] = records.mine(rec, f.mine, f.error, retrieved_at=f.at)
+            if f.incomplete and not f.error:
+                rec.partial = True
+                rec.note("source.incomplete", f"{f.mine}: {f.incomplete}.",
+                         source=refs[f.mine], retryable="fetch limit" not in f.incomplete)
+        if self.pending:
+            for mine in self.mines:
+                refs[mine] = rec.source(records.MINES, mine, state="pending")
+        for mine, reason in self.skipped:
+            refs[mine] = rec.source(records.MINES, mine, state="not_checked", required=False,
+                                    reason=reason)
+        return refs
+
+    def refs(self, held, by_mine) -> list:
+        """The references of the mines holding a row, the one whose copy was kept first."""
+        return [by_mine[f.mine] for f in self.fetched if f.mine in held]
+
+    def unanswered(self, rec, refs) -> bool:
+        """Record why there is no result, if there is none."""
+        if self.pending:
+            rec.pending = True
+        elif self.error and not self.covered:
+            rec.refuse("coverage.no_mine", self.error)
+        return bool(self.pending or self.error or not any(not f.error for f in self.fetched))
 
 
 def _fetch_all(mine, view, constraints, sort, gene=""):
@@ -799,9 +882,9 @@ def _store(key, compute):
     value, cacheable = compute()
     if cacheable:
         with _MERGED_LOCK:
-            _MERGED[key] = value
+            _MERGED[key] = (time.monotonic(), value)
             while (len(_MERGED) > 1
-                   and sum(len(v[1]) for v in _MERGED.values()) > MERGED_CACHE_ROWS):
+                   and sum(len(v[1]) for _at, v in _MERGED.values()) > MERGED_CACHE_ROWS):
                 _MERGED.popitem(last=False)
             _PENDING.pop(key, None)
     return value
@@ -813,10 +896,11 @@ def _merged_result(key, compute):
     A fetch runs in the background and the call waits up to TIME_BUDGET for it. One
     still running is left to finish: the next identical call joins it, or finds it done,
     rather than starting another."""
+    key = (_epoch(), key)
     with _MERGED_LOCK:
-        if key in _MERGED:
+        if key in _MERGED and _fresh(_MERGED[key][0]):
             _MERGED.move_to_end(key)
-            return _MERGED[key]
+            return _MERGED[key][1]
         future = _PENDING.get(key)
         if future is None:
             # A finished fetch whose caller never came back is dropped once there are
@@ -842,17 +926,21 @@ def _merged_result(key, compute):
 def _execute(args, title, view, constraints, sort=None, assembly_col=1,
              subject_key="gene", subject_hint="a gene ID, bare or <abbrev>.<strain>.gnmN.annN.<name>",
              require_taxon=False, footer=None, on_empty=None, genus_hint="", holds=None,
-             sink=None, **_ignored):
+             sink=None, facts=None, visible=None, **_ignored):
     """Run one PathQuery against every mine that covers its subject (_plan), fetch each
     mine's whole result (_fetch_all), merge them (_merge), and render one page of the
     merged list with each mine's total, the overlap and a per-annotation breakdown.
-    'offset' pages through the merged list, which is cached."""
+    'offset' pages through the merged list, which is cached. `facts` collects what a
+    structured result needs; view columns past `visible` are for it, not the reply."""
+    facts = facts if facts is not None else _Facts()
     subject = (args.get(subject_key) or "").strip()
     if not subject:
+        facts.error = f"missing {subject_key!r}"
         return f"error: missing {subject_key!r} — {subject_hint}."
     root = view[0].split(".", 1)[0]
     mines, taxon_cons, scope, err = _plan(args, root, require_taxon, genus_hint)
     if err:
+        facts.error, facts.covered = err, err.startswith("error")
         return err
     # `holds(mine)` names why a mine cannot answer this exact query (a family id it does
     # not have), so it is left out and the reply says why, rather than reporting its
@@ -863,6 +951,7 @@ def _execute(args, title, view, constraints, sort=None, assembly_col=1,
             reason = holds(mine)
             if reason and len(mines) > 1:
                 mines.remove(mine)
+                facts.skipped.append((mine, reason))
                 skipped.append(f"{mine} was not queried: {reason}.")
     constraints = list(constraints) + taxon_cons
     if scope and scope not in title:
@@ -890,8 +979,10 @@ def _execute(args, title, view, constraints, sort=None, assembly_col=1,
         return (fetched, items), cacheable
 
     key = ("merged", tuple(mines), _pathquery(view, constraints, sort), gene)
+    facts.mines, facts.view = mines, view
     result = _merged_result(key, compute)
     if result is None:
+        facts.pending = True
         return (f"{title} — {subject} [mines: {', '.join(mines)}]: STILL FETCHING. This "
                 f"result is large and the mines took longer than {TIME_BUDGET:g} s to "
                 "return it. The fetch carries on here: make the same call again to get the "
@@ -900,14 +991,19 @@ def _execute(args, title, view, constraints, sort=None, assembly_col=1,
     if sink is not None:          # the merged rows, for a caller that summarizes them
         sink.extend(list(row) for row, _held in items)
     return _reply(args, title, subject, fetched, items, assembly_col=assembly_col,
-                  footer=footer, on_empty=on_empty, head_extra=skipped)
+                  footer=footer, on_empty=on_empty, head_extra=skipped, facts=facts,
+                  visible=visible)
 
 
 def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
-           on_empty=None, head_extra=(), tail_extra=()):
+           on_empty=None, head_extra=(), tail_extra=(), facts=None, visible=None):
     """One page of a merged result: which mines answered, each one's total and the
     overlap, the rows with the mine(s) that hold each, and the breakdown and footers
     computed over the whole result. 'offset' and 'max_results' choose the page."""
+    facts = facts if facts is not None else _Facts()
+    facts.fetched, facts.items = fetched, items
+    if visible:
+        items = [(row[:visible], held) for row, held in items]
     ok = [f for f in fetched if not f.error]
     failed = [f for f in fetched if f.error]
     if not ok:
@@ -956,12 +1052,12 @@ def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
                    "rows.")
         return _cap("\n".join(head + [out] + list(tail_extra)))
 
-    offset = max(0, int(args.get("offset") or 0))
+    offset = facts.offset = max(0, int(args.get("offset") or 0))
     size = max(1, min(int(args.get("max_results") or PAGE_MAX), PAGE_MAX))
     if offset >= len(items):
         return (f"{title} — {subject} [mines: {', '.join(labels)}]: no rows at "
                 f"offset={offset}; the merged result has {len(items):,} row(s).")
-    cols = list(next((f.cols for f in ok if f.cols), []))
+    cols = list(next((f.cols for f in ok if f.cols), []))[:visible]
     rows = [list(row) for row, _held in items]
     if len(ok) > 1 and not agree:
         cols.append("in")
@@ -972,7 +1068,7 @@ def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
     note = _assembly_note(rows, assembly_col) if assembly_col is not None else ""
     mine_label = ", ".join(labels)
     out = _render(title, mine_label, subject, page, cols, len(items), size, note,
-                  capped=False, offset=offset, pageable=True, size_max=PAGE_MAX)
+                  capped=False, offset=offset, pageable=True, size_max=PAGE_MAX, facts=facts)
     if multi:
         out = out.replace(f"[mine: {mine_label}]", f"[mines: {mine_label}]", 1)
     first, _sep, rest = out.partition("\n")
@@ -990,33 +1086,39 @@ def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
 
 
 # --- mine_gene: one view per `about` -------------------------------------------------
-def _gene_proteins(args) -> str:
+# Each view ends with the gene's full ID, which only the structured record shows: the reply's
+# columns are the ones before it (`visible`).
+def _gene_proteins(args, facts=None) -> str:
     return _execute(
         args, "Proteins",
         ["Gene.name", "Gene.assemblyVersion", "Gene.annotationVersion",
          "Gene.proteins.primaryIdentifier", "Gene.proteins.length",
-         "Gene.proteins.molecularWeight"],
-        _gene_constraints(args), on_empty=_explain_empty(args, "protein records"))
+         "Gene.proteins.molecularWeight", "Gene.primaryIdentifier"],
+        _gene_constraints(args), on_empty=_explain_empty(args, "protein records", facts),
+        facts=facts, visible=6)
 
 
-def _gene_families(args) -> str:
+def _gene_families(args, facts=None) -> str:
     return _execute(
         args, "Gene families",
         ["Gene.name", "Gene.assemblyVersion",
          "Gene.geneFamilyAssignments.geneFamily.primaryIdentifier",
          "Gene.geneFamilyAssignments.geneFamily.size",
-         "Gene.geneFamilyAssignments.geneFamily.description"],
-        _gene_constraints(args), on_empty=_explain_empty(args, "gene family assignments"))
+         "Gene.geneFamilyAssignments.geneFamily.description", "Gene.primaryIdentifier"],
+        _gene_constraints(args),
+        on_empty=_explain_empty(args, "gene family assignments", facts),
+        facts=facts, visible=5)
 
 
-def _gene_ontology(args) -> str:
+def _gene_ontology(args, facts=None) -> str:
     return _execute(
         args, "Ontology annotations",
         ["Gene.name", "Gene.assemblyVersion",
          "Gene.ontologyAnnotations.ontologyTerm.identifier",
          "Gene.ontologyAnnotations.ontologyTerm.name",
-         "Gene.ontologyAnnotations.ontologyTerm.ontology.name"],
-        _gene_constraints(args), on_empty=_explain_empty(args, "ontology annotations"))
+         "Gene.ontologyAnnotations.ontologyTerm.ontology.name", "Gene.primaryIdentifier"],
+        _gene_constraints(args), on_empty=_explain_empty(args, "ontology annotations", facts),
+        facts=facts, visible=5)
 
 
 # Column positions in the expression view below; fixed by that view.
@@ -1042,7 +1144,7 @@ def _expression_footer(rows) -> str:
     return "\n".join(lines)
 
 
-def _gene_expression(args) -> str:
+def _gene_expression(args, facts=None) -> str:
     """Rooted at ExpressionValue: Gene has no expression collection, so the gene is
     reached through ExpressionValue.feature. Sorted high-to-low because one gene can carry
     hundreds of values and the top-expressing samples are the informative ones. The
@@ -1069,7 +1171,8 @@ def _gene_expression(args) -> str:
          "ExpressionValue.sample.source.primaryIdentifier",
          "ExpressionValue.sample.source.unit", "ExpressionValue.value"],
         constraints, sort="ExpressionValue.value desc", assembly_col=None,
-        footer=_expression_footer, on_empty=_explain_empty(args, "expression values"))
+        footer=_expression_footer,
+        on_empty=_explain_empty(args, "expression values", facts), facts=facts)
 
 
 def _pangene_footer(rows) -> str:
@@ -1083,13 +1186,13 @@ def _pangene_footer(rows) -> str:
             "sit in other sets, and homologs across legumes are about='families'.")
 
 
-def _gene_pangenes(args) -> str:
+def _gene_pangenes(args, facts=None) -> str:
     return _execute(
         args, "Pangene sets",
         ["Gene.name", "Gene.assemblyVersion", "Gene.panGeneSets.primaryIdentifier",
-         "Gene.panGeneSets.genes.primaryIdentifier"],
+         "Gene.panGeneSets.genes.primaryIdentifier", "Gene.primaryIdentifier"],
         _gene_constraints(args), footer=_pangene_footer,
-        on_empty=_explain_empty(args, "pangene sets"))
+        on_empty=_explain_empty(args, "pangene sets", facts), facts=facts, visible=4)
 
 
 _GENE_ASPECTS = {"families": _gene_families, "ontology": _gene_ontology,
@@ -1107,7 +1210,114 @@ def _mine_gene(args) -> str:
                 + f" (got {args.get('about')!r}).")
     if about != "expression" and (args.get("source") or "").strip():
         return "error: 'source' (one expression study) applies only to about='expression'."
-    return handler(args)
+    facts = _Facts()
+    out = handler(args, facts)
+    _project_gene_records(args, about, facts)
+    return out
+
+
+def _family_set(family):
+    """('Legume.fam3', 'fam3') for 'Legume.fam3.00001': the set a family ID is of, and
+    that set's version."""
+    namespace = family.rsplit(".", 1)[0] if "." in family else family
+    version = re.search(r"(fam\d+|v\d+(?:[._]\d+)*)$", namespace, re.IGNORECASE)
+    return namespace, version.group(1) if version else None
+
+
+def _resolve_gene(rec, facts, refs, gene, genes_of, ordinal=0):
+    """What each mine's LOOKUP made of the gene name: one attempt per mine. `genes_of`
+    gives a row's gene ID. A bare name selects its copy on every assembly that has one."""
+    tried, found, unread = [], [], False
+    for f in facts.fetched:
+        if f.error:
+            tried.append(attempt("id", "failed", refs[f.mine]))
+            unread = True
+            continue
+        ids, err = (list(dict.fromkeys(filter(None, (genes_of(dict(zip(facts.view, row)))
+                                                     for row, held in facts.items
+                                                     if f.mine in held)))), "")
+        if not ids and f.mine in facts.absent:
+            ids, err = facts.absent[f.mine]
+        tried.append(attempt("alias" if f.respelled else "id",
+                             "failed" if err else "hit" if ids else "miss", refs[f.mine],
+                             ids or (), f"this mine spells it {f.respelled}" if f.respelled
+                             else ""))
+        unread, found = unread or bool(err), found + list(ids or ())
+    rec.resolve(ordinal, gene, tried, found,
+                None if found else "unavailable" if unread else "missing")
+    if any(err for _ids, err in facts.absent.values()):
+        rec.partial = True
+        rec.note("gene.presence_unchecked", "no rows, and whether the gene exists in the mine "
+                 "could not be checked: unknown, not absent.", retryable=True)
+    assemblies = {records.gene_named(g)["assembly"] for g in found} - {None}
+    if len(assemblies) > 1 and not _QUALIFIED.match(gene):
+        rec.note("gene.several_assemblies", f"the name matches genes on {len(assemblies)} "
+                 "assemblies, which are different loci records; 'assembly' picks one.", "info")
+
+
+@projection
+def _project_gene_records(rec, args, about, facts):
+    """mine_gene: one record per row, by the kind of `about`."""
+    rec.query(about, gene=args.get("gene"), about=about, taxon=args.get("taxon"),
+              assembly=args.get("assembly"), annotation=args.get("annotation"),
+              source=args.get("source"),
+              sort="value_desc" if about == "expression" else "mine_columns")
+    refs = facts.sources(rec)
+    if facts.unanswered(rec, refs):
+        return
+    root = "ExpressionValue.feature." if about == "expression" else "Gene."
+
+    def gene_id(cells):
+        return cells.get(root + "primaryIdentifier") or cells.get("Gene.name")
+
+    _resolve_gene(rec, facts, refs, args["gene"].strip(), gene_id)
+    for cells, held in facts.page():
+        who = records.gene_named(packets.text(gene_id(cells)))
+        src = facts.refs(held, refs)
+
+        def cell(path, cells=cells):
+            return cells.get("Gene." + path)
+
+        if about == "families":
+            family = packets.text(cell("geneFamilyAssignments.geneFamily.primaryIdentifier"))
+            namespace, version = _family_set(family or "")
+            rec.add("family", src, locator=f"{who['gene_id']} {family}", **who, family=family,
+                    namespace=namespace, version=version,
+                    size=packets.whole(cell("geneFamilyAssignments.geneFamily.size")),
+                    description=cell("geneFamilyAssignments.geneFamily.description"))
+        elif about == "ontology":
+            term = "ontologyAnnotations.ontologyTerm."
+            rec.add("ontology", src, locator=f"{who['gene_id']} {cell(term + 'identifier')}",
+                    **who, term_id=cell(term + "identifier"), label=cell(term + "name"),
+                    ontology=cell(term + "ontology.name"))
+        elif about == "proteins":
+            mass = packets.number(cell("proteins.molecularWeight"))
+            rec.add("protein", src, locator=str(cell("proteins.primaryIdentifier")), **who,
+                    protein_id=cell("proteins.primaryIdentifier"),
+                    length_aa=packets.whole(cell("proteins.length")), mass=mass,
+                    mass_unit="Da" if mass is not None else None)
+        elif about == "pangenes":
+            pangene, member = cell("panGeneSets.primaryIdentifier"), \
+                cell("panGeneSets.genes.primaryIdentifier")
+            other = records.gene_named(member)
+            rec.add("pangene", src, locator=f"{pangene} {member}", **who, set_id=pangene,
+                    member=member and {"id": member, "kind": "gene",
+                                       "annotation": other["annotation"]},
+                    member_assembly=other["assembly"])
+        else:
+            sample = "ExpressionValue.sample."
+            raw = cells.get("ExpressionValue.value")
+            value = packets.number(raw)
+            rec.add("expression", src, **who,
+                    locator=f"{who['gene_id']} {cells.get(sample + 'primaryIdentifier')}",
+                    study=cells.get(sample + "source.primaryIdentifier"),
+                    sample=cells.get(sample + "primaryIdentifier"),
+                    unit=cells.get(sample + "source.unit"), value=value, raw=packets.text(raw),
+                    measurement_state="missing" if raw in (None, "") else
+                    "reported" if value is not None else "unparseable")
+    rec.page({"families": "assignment", "ontology": "annotation", "proteins": "protein",
+              "expression": "measurement", "pangenes": "member"}[about], len(facts.items),
+             facts.offset, pageable=True)
 
 
 # --- families and pangene sets, for lis_gene_function and translate_to -----------------
@@ -1254,11 +1464,26 @@ def _row_gene(row, preferred):
     return str(row[preferred]) if len(row) > preferred and row[preferred] else ""
 
 
-def _symbol_records(args, name, via=""):
+class _SymbolTrail:
+    """What each route of `_gene_symbol` found, for its projection."""
+    def __init__(self):
+        self.symbols = []          # (name asked, catalog records, _Facts) per symbol route
+        self.lookup = _Facts()     # the identifier lookup
+        self.longer = {}           # _compound_symbols' entries
+        self.others = {}           # bare gene name -> its symbols under other names
+        self.placed = {}           # bare gene name -> _other_annotations' answer
+        self.described = {}        # gene ID, lowercased -> description
+        self.extra = []            # _Facts of the queries behind the four above
+
+
+def _symbol_records(args, name, via="", trail=None):
     """The catalog's curated symbols and every mine's symbol records for one name:
     (text, matches, failures), each match (gene id, evidence)."""
+    facts = _Facts()
     args = {**args, "symbol": name}
     hits = _catalog_hits(args, name)
+    if trail is not None:
+        trail.symbols.append((name, hits, facts))
     curated = _catalog_symbol(args, hits)
     hint = ""
     if hits:
@@ -1273,7 +1498,7 @@ def _symbol_records(args, name, via=""):
         [("GeneFunction.symbol", "=", name)],
         assembly_col=None, subject_key="symbol",
         subject_hint="a gene symbol or other gene name", genus_hint=hint,
-        on_empty=_empty_hook({}, "Gene symbol"), sink=rows)
+        on_empty=_empty_hook({}, "Gene symbol"), sink=rows, facts=facts)
     failures = [f"symbol records for {name!r}: {mined}"] if _unsettled(mined) else []
     matches = [(str(h["gene"]), f"curated symbol {name!r}"
                 + (" with DOI" if h.get("doi") else "") + via) for h in hits if h.get("gene")]
@@ -1284,7 +1509,7 @@ def _symbol_records(args, name, via=""):
     return text, matches, failures
 
 
-def _identifier_lookup(args, name, genus_hint=""):
+def _identifier_lookup(args, name, genus_hint="", facts=None):
     """The mines' LOOKUP for one name, which matches gene IDs, names and synonyms the
     way a mine's list upload does: (text, matches, failures). Locus names often live
     only here, as a synonym of one assembly's gene."""
@@ -1294,7 +1519,7 @@ def _identifier_lookup(args, name, genus_hint=""):
         ["Gene.name", "Gene.assemblyVersion", "Gene.annotationVersion",
          "Gene.primaryIdentifier", "Gene.description"],
         [("Gene", "LOOKUP", name)], assembly_col=1, genus_hint=genus_hint,
-        on_empty=_empty_hook({}, "Identifier lookup"), sink=rows)
+        on_empty=_empty_hook({}, "Identifier lookup"), sink=rows, facts=facts)
     failures = [f"identifier lookup for {name!r}: {looked}"] if _unsettled(looked) else []
     matches = [(_row_gene(r, 3) or "(gene not stated)", f"identifier lookup {name!r}")
                for r in rows]
@@ -1399,7 +1624,7 @@ def _catalog_symbols_by_gene():
     return _CATALOG_SYMBOLS["index"]
 
 
-def _symbols_on_genes(args, gene_ids, genus_hint=""):
+def _symbols_on_genes(args, gene_ids, genus_hint="", facts=None):
     """Every mine symbol record on any of `gene_ids` (fully qualified), in one query per
     mine. Each ID is also sent as another mine may spell it (_other_spellings).
     -> ({gene ID as given, lowercased: {symbol}}, failure text or "")."""
@@ -1415,7 +1640,7 @@ def _symbols_on_genes(args, gene_ids, genus_hint=""):
         ["GeneFunction.symbol", "GeneFunction.gene.primaryIdentifier"],
         [("GeneFunction.gene.primaryIdentifier", "ONE OF", sorted(spelled))],
         assembly_col=None, subject_key="symbol", genus_hint=genus_hint,
-        on_empty=_empty_hook({}, "Symbol records"), sink=rows)
+        on_empty=_empty_hook({}, "Symbol records"), sink=rows, facts=facts)
     found = {}
     for row in rows:
         if len(row) >= 2 and row[0] and row[1]:
@@ -1424,7 +1649,7 @@ def _symbols_on_genes(args, gene_ids, genus_hint=""):
     return found, (text if _unsettled(text) else "")
 
 
-def _descriptions_on_genes(args, gene_ids, genus_hint=""):
+def _descriptions_on_genes(args, gene_ids, genus_hint="", facts=None):
     """The mines' description of each of `gene_ids` (fully qualified), in one query per
     mine, each ID also sent as another mine may spell it.
     -> {gene ID as given, lowercased: first clause of its description}."""
@@ -1439,7 +1664,7 @@ def _descriptions_on_genes(args, gene_ids, genus_hint=""):
              ["Gene.primaryIdentifier", "Gene.description"],
              [("Gene.primaryIdentifier", "ONE OF", sorted(spelled))],
              assembly_col=None, subject_key="symbol", genus_hint=genus_hint,
-             on_empty=_empty_hook({}, "Descriptions"), sink=rows)
+             on_empty=_empty_hook({}, "Descriptions"), sink=rows, facts=facts)
     found = {}
     for row in rows:
         if len(row) >= 2 and row[0] and row[1]:
@@ -1461,14 +1686,16 @@ def _contains_name(candidate, names):
     return len(parts) > 1 and candidate.lower() not in names and any(n in parts for n in names)
 
 
-def _compound_symbols(args, names):
+def _compound_symbols(args, names, trail=None):
     """Curated symbols and mine symbol records that hold one of `names` as a whole part
     of a longer symbol: compound names such as GmPHT1-4 or GmFAD3-1a, which a lookup of
     the name itself does not reach. -> (block text, failure text); "" when none."""
     wanted = {n.lower() for n in names if n}
     if not wanted:
         return "", ""
-    found = OrderedDict()   # symbol, lowercased -> {"spelling", "genes": {gene: {how}}, "doi", "synopsis"}
+    trail = trail or _SymbolTrail()
+    facts = _Facts()
+    found = trail.longer = OrderedDict()   # symbol, lowercased -> {"spelling", "genes": {gene: {how}}, "doi", "synopsis"}
 
     def note(gene, symbol, how, doi="", synopsis=""):
         entry = found.setdefault(symbol.lower(), {"spelling": symbol, "genes": OrderedDict(),
@@ -1500,7 +1727,9 @@ def _compound_symbols(args, names):
                      "GeneFunction.synopsis", "GeneFunction.publications.doi"],
                     [("GeneFunction.symbol", "LIKE", f"*{base}*")],
                     assembly_col=None, subject_key="symbol",
-                    on_empty=_empty_hook({}, "Longer symbols"), sink=rows)
+                    on_empty=_empty_hook({}, "Longer symbols"), sink=rows, facts=facts)
+    if text:
+        trail.extra.append(facts)
     if _unsettled(text):
         failure = f"longer symbols containing {base!r} in the mines: {text}"
     for row in rows:
@@ -1537,7 +1766,7 @@ def _has_symbol(evidence):
     return any(e.startswith(("curated", "mine symbol")) for e in evidence)
 
 
-def _other_symbols(args, symbol, names, ids, placed):
+def _other_symbols(args, symbol, names, ids, placed, trail=None):
     """For genes no symbol record for `symbol` reaches: the symbols each carries under
     other names, from the curated catalog and the mines' symbol records, looked up on the
     gene's own IDs and its IDs on the strain's other annotations. A locus name kept only as
@@ -1553,8 +1782,12 @@ def _other_symbols(args, symbol, names, ids, placed):
     every = sorted({g for gene_ids in checked.values() for g in gene_ids})
     catalog = _catalog_symbols_by_gene()
     genera = {_gene_genus(g) for g in every} - {""}
-    mined, failure = _symbols_on_genes(args, every, genera.pop() if len(genera) == 1 else "") \
-        if every else ({}, "")
+    trail = trail or _SymbolTrail()
+    facts = _Facts()
+    mined, failure = _symbols_on_genes(args, every, genera.pop() if len(genera) == 1 else "",
+                                       facts) if every else ({}, "")
+    if every:
+        trail.extra.append(facts)
     out = {}
     for name in names:
         gene_ids = checked[name]
@@ -1580,6 +1813,7 @@ def _other_symbols(args, symbol, names, ids, placed):
         for key in list(symbols):
             if key in asked:
                 del symbols[key]
+        trail.others[name] = [spelling for spelling, _dois, _ids in symbols.values()]
         gaps = []
         if catalog is None:
             gaps.append("the curated catalog is not loaded")
@@ -1611,12 +1845,13 @@ def _other_symbols(args, symbol, names, ids, placed):
     return out
 
 
-def _evidence_summary(symbol, label, routes, args=None):
+def _evidence_summary(symbol, label, routes, args=None, trail=None):
     """The first lines of a reply: each gene any route found, its fully qualified IDs,
     what found it, on which assembly, and how many routes it came from. Routes that
     disagree show as separate genes. A gene no symbol record for the name reaches is
     marked as such, with the symbols it carries under other names."""
     args = args or {}
+    trail = trail or _SymbolTrail()
     genes = OrderedDict()           # bare name -> {evidence: {annotation stems}}
     ids = OrderedDict()             # bare name -> [fully qualified IDs, as first seen]
     for _title, _text, matches in routes:
@@ -1638,7 +1873,7 @@ def _evidence_summary(symbol, label, routes, args=None):
     # A match on one annotation says nothing about the others: place the leading genes on
     # their strain's other annotations by lis_gene's own translation, so 'only on gnm2' is
     # never read as 'not on gnm4'.
-    placed = {}
+    placed = trail.placed
     for name, evidence in ranked:
         if len(placed) >= OTHER_ANNOTATIONS_GENES:
             break
@@ -1646,11 +1881,15 @@ def _evidence_summary(symbol, label, routes, args=None):
             stems = {x for stems in evidence.values() for x in stems if x}
             placed[name] = _other_annotations(ids[name][0], skip_stems=stems)
     unnamed = [name for name, evidence in ranked if not _has_symbol(evidence)]
-    others = _other_symbols(args, symbol, unnamed, ids, placed) if unnamed else {}
+    others = _other_symbols(args, symbol, unnamed, ids, placed, trail) if unnamed else {}
     first = [ids[name][0] for name, _e in ranked[:OTHER_ANNOTATIONS_GENES] if ids.get(name)]
     genera = {_gene_genus(g) for g in first} - {""}
-    described = (_descriptions_on_genes(args, first, genera.pop() if len(genera) == 1 else "")
-                 if first else {})
+    facts = _Facts()
+    described = (_descriptions_on_genes(args, first, genera.pop() if len(genera) == 1 else "",
+                                        facts) if first else {})
+    trail.described = described
+    if first:
+        trail.extra.append(facts)
 
     kinds = ("curated", "mine symbol", "identifier lookup")
     for name, evidence in ranked:
@@ -1711,20 +1950,21 @@ def _gene_symbol(args) -> str:
     symbol = (args.get("symbol") or "").strip()
     if not symbol:
         return "error: missing 'symbol' — a gene symbol or other gene name."
-    routes, failures = [], []
-    text, matches, fail = _symbol_records(args, symbol)
+    routes, failures, trail = [], [], _SymbolTrail()
+    text, matches, fail = _symbol_records(args, symbol, trail=trail)
     routes.append((f"symbol records for {symbol!r}", text, matches))
     failures += fail
     genera = {_gene_genus(g) for g, _e in matches} - {""}
     text, matches, fail = _identifier_lookup(
-        args, symbol, genus_hint=genera.pop() if len(genera) == 1 else "")
+        args, symbol, genus_hint=genera.pop() if len(genera) == 1 else "",
+        facts=trail.lookup)
     routes.append((f"identifier lookup for {symbol!r}", text, matches))
     failures += fail
     prefix, label = _symbol_prefix(args.get("taxon") or "")
     tried = ""
     if prefix and not symbol.lower().startswith(prefix.lower()):
         alt = prefix + symbol
-        text, matches, fail = _symbol_records(args, alt, via=", via the species prefix")
+        text, matches, fail = _symbol_records(args, alt, via=", via the species prefix", trail=trail)
         routes.append((f"symbol records for {alt!r}", text, matches))
         failures += fail
         tried = f"; and the symbol records for {alt!r}, with {label}'s symbol prefix"
@@ -1732,7 +1972,8 @@ def _gene_symbol(args) -> str:
         tried = ("; the species symbol prefix ('Ca' for Cicer arietinum) was not tried: "
                  "it needs a species taxon")
     compound, fail = _compound_symbols(
-        args, [symbol] + ([prefix + symbol] if prefix and not symbol.lower().startswith(prefix.lower()) else []))
+        args, [symbol] + ([prefix + symbol] if prefix and not symbol.lower().startswith(prefix.lower()) else []),
+        trail)
     if fail:
         failures.append(fail)
     tail = ("\n\nNot every check completed:\n" + "\n".join(failures)) if failures else ""
@@ -1744,7 +1985,8 @@ def _gene_symbol(args) -> str:
         narrow = (f" Without a taxon only {asked} answered: name the species as 'taxon' to "
                   "add its genus's own mine, which holds most locus names and synonyms.")
     if any(matches for _t, _x, matches in routes):
-        summary = _evidence_summary(symbol, label, routes, args)
+        summary = _evidence_summary(symbol, label, routes, args, trail)
+        _project_symbol(args, symbol, trail)
         summary += f"\nMines asked: {asked}.{narrow}"
         if failures:
             summary += " Some checks did not complete (see the end)."
@@ -1753,6 +1995,7 @@ def _gene_symbol(args) -> str:
         details = [f"--- {title}{_ROUTE_NOTES.get(title.split(' for ')[0], '')}:\n{text}"
                    for title, text, _m in routes]
         return _cap("\n\n".join([summary] + details) + tail)
+    _project_symbol(args, symbol, trail)
     scope = f" in {label}" if label else ""
     sym = _join_mines(_plan(args, "GeneFunction")[0])
     look = _join_mines(_plan(args, "Gene")[0])
@@ -1764,6 +2007,110 @@ def _gene_symbol(args) -> str:
     if compound:
         out += " Longer symbols contain it, though (below)." + "\n\n" + compound
     return _cap(out + tail)
+
+
+@projection
+def _project_symbol(rec, args, symbol, trail):
+    """mine_gene_symbol: one record per gene and symbol, or per gene an identifier lookup
+    matched, with every source that has it; and one resolution holding every route tried."""
+    rec.query("symbol", symbol=symbol, taxon=args.get("taxon"), sort="evidence")
+    catalog = records.catalog(rec)
+    found, tried = OrderedDict(), []
+
+    def note(gene, spelling, how, src, doi="", text="", basis="", long=""):
+        entry = found.setdefault((how, spelling.lower(), gene), {
+            "symbol": spelling, "src": [], "dois": [], "text": "", "basis": "", "long": ""})
+        if entry["symbol"].islower():
+            entry["symbol"] = spelling              # the catalog lowercases; a mine does not
+        entry["src"] += [s for s in src if s not in entry["src"]]
+        if doi and doi not in entry["dois"]:
+            entry["dois"].append(doi)
+        entry["long"] = entry["long"] or long
+        if text and not entry["text"]:
+            entry["text"], entry["basis"] = text, basis
+
+    def route(facts, method, gene_of, detail=""):
+        """Declare a query's mines and record one attempt per mine. {mine: reference}."""
+        refs = facts.sources(rec)
+        if facts.error:
+            rec.partial = True
+            rec.note("route.not_run", facts.error)
+        for f in facts.fetched:
+            ids = [gene_of(row) for row, held in facts.items if f.mine in held]
+            tried.append(attempt(method, "failed" if f.error else "hit" if any(ids) else "miss",
+                                 refs[f.mine], filter(None, ids), detail))
+        for mine in facts.mines if facts.pending else ():
+            tried.append(attempt(method, "not_checked", refs[mine], (), "still being fetched"))
+        return refs
+
+    for name, hits, facts in trail.symbols:
+        how = "symbol" if name == symbol else "prefixed_symbol"
+        detail = "" if name == symbol else f"with the species' symbol prefix: {name}"
+        genes = [str(h["gene"]) for h in hits if h.get("gene")]
+        tried.append(attempt("symbol", "hit" if genes else "miss", catalog, genes, detail)
+                     if rec.answered(catalog) else
+                     attempt("symbol", "failed", catalog, (), detail))
+        for h in hits:
+            note(str(h.get("gene") or ""), _symbol_spelling(name, h), how, [catalog],
+                 str(h.get("doi") or ""), str(h.get("synopsis") or ""), "curated synopsis")
+        refs = route(facts, "symbol", lambda row: _row_gene(row, 3), detail)
+        for row, held in facts.items:
+            cells = list(row) + [None] * 6
+            note(_row_gene(row, 3), str(cells[0] or name), how, facts.refs(held, refs),
+                 str(cells[5] or ""), str(cells[4] or ""), "curated synopsis",
+                 str(cells[1] or ""))
+    refs = route(trail.lookup, "id", lambda row: _row_gene(row, 3),
+                 "gene IDs, names and synonyms; a synonym is not a curated assignment")
+    for row, held in trail.lookup.items:
+        note(_row_gene(row, 3), symbol, "identifier", trail.lookup.refs(held, refs),
+             text=str((list(row) + [None] * 5)[4] or ""), basis="automated, from a homolog")
+    for facts in trail.extra:
+        if facts.error:
+            rec.partial = True
+            rec.note("route.not_run", facts.error)
+        refs.update(facts.sources(rec))
+    for entry in trail.longer.values():
+        for gene, ways in entry["genes"].items():
+            note(gene, entry["spelling"], "longer_symbol",
+                 ([catalog] if "curated" in ways else [])
+                 + ([r for r in refs.values() if rec.answered(r)]
+                    if "mine symbol record" in ways else []),
+                 entry["doi"], entry["synopsis"], "curated synopsis")
+    moved, unchecked = None, False
+    if any(hits or notes for hits, notes in trail.placed.values()):
+        unchecked = any(notes for _hits, notes in trail.placed.values())
+        moved = rec.source(records.DATASTORE, "gene models and synonyms of the strain's "
+                           "other annotations")
+        if unchecked:
+            rec.partial = True
+            rec.note("annotations.not_checked", "not every other annotation of a gene's strain "
+                     "could be checked for the same gene.", source=moved, retryable=True)
+    for (how, _low, gene), entry in found.items():
+        bare = _gene_key(gene)[0]
+        elsewhere = [] if how == "longer_symbol" else [
+            {"annotation": ann, "gene_id": hit, "basis": basis}
+            for ann, hit, basis in trail.placed.get(bare, ([], []))[0]]
+        aliases = trail.others.get(bare) if how != "longer_symbol" else None
+        src = entry["src"] + ([moved] if elsewhere else [])
+        described = trail.described.get(gene.lower())
+        rec.add("symbol", src, symbol=entry["symbol"], symbol_long=entry["long"],
+                matched_as=how, **records.gene_named(gene or None), aliases=aliases,
+                other_annotations=elsewhere,
+                citations=[c for doi in entry["dois"] for c in cite("doi", doi, "publication")],
+                description=entry["text"] or described,
+                description_basis=entry["basis"] or (
+                    "automated, from a homolog" if described else None),
+                gaps={} if elsewhere or bare in trail.placed else
+                {"other_annotations": "not_requested"})
+    genes = {_gene_key(gene)[0] for how, _s, gene in found if gene and how != "longer_symbol"}
+    if len(genes) > 1:
+        rec.note("identity.several_genes", f"the name leads to {len(genes)} differently named "
+                 "genes. They may be other loci, or one locus as other assemblies name it: "
+                 "weigh each record's evidence.")
+    rec.resolve(0, symbol, tried, sorted({g for how, _s, g in found
+                                          if g and how != "longer_symbol"})
+                if len(genes) == 1 else ())
+    rec.page("match", len(found))
 
 
 _FAMILY_CAVEAT = (
@@ -1805,6 +2152,7 @@ def _gene_family_members(args) -> str:
                          for field in ("assembly", "annotation")
                          if (args.get(f"member_{field}") or "").strip())
     scope = ", ".join(x for x in (taxon_label, versions) if x)
+    facts, found, looked = _Facts(), {}, []
     title = ("Gene family members (homologs; not an orthology call)"
              + (f" in {scope}" if scope else ""))
     if not family:
@@ -1813,7 +2161,7 @@ def _gene_family_members(args) -> str:
                     "(a legume.fam3 or legfed_v1_0 id, as mine_gene with about='families' prints it).")
         candidates = [MINE] + [
             m for m in [_genus_mine(_gene_genus(gene), "Gene")] if m and m != MINE]
-        by_family, looked = {}, []
+        by_family = found
         for mine in candidates:
             for name in [gene] + _other_spellings(gene):
                 xml = _pathquery(["Gene.primaryIdentifier",
@@ -1830,8 +2178,10 @@ def _gene_family_members(args) -> str:
             if by_family:
                 break
         if not by_family:
-            return (_render_empty(title, candidates[0], args, gene, "gene family assignment")
-                    + "\n\n" + _FAMILY_CAVEAT)
+            out = _render_empty(title, candidates[0], args, gene, "gene family assignment",
+                                facts)
+            _project_members(args, gene, "", found, looked, facts)
+            return out + "\n\n" + _FAMILY_CAVEAT
         family = sorted(by_family, key=lambda f: (-len(by_family[f]), f))[0]
         others = [f for f in sorted(by_family) if f != family]
         prefix = (f"{gene} ({', '.join(sorted(by_family[family]))}) is in gene family "
@@ -1848,6 +2198,7 @@ def _gene_family_members(args) -> str:
         overall = _count(mine_name, _pathquery(
             ["Gene.primaryIdentifier"],
             [("Gene.geneFamilyAssignments.geneFamily.primaryIdentifier", "=", fam)]))
+        facts.absent[mine_name] = overall
         if overall == 0 or (overall is None and not scope):
             return (f"{title}: family {fam!r} has no members in {mine_name} — check the "
                     "family identifier.")
@@ -1872,8 +2223,70 @@ def _gene_family_members(args) -> str:
         constraints, sort="Gene.organism.genus asc Gene.primaryIdentifier asc",
         assembly_col=None, subject_key="family",
         subject_hint="a gene family identifier (legume.fam3 or legfed_v1_0)",
-        on_empty=explain, genus_hint=_gene_genus(gene), holds=holds)
+        on_empty=explain, genus_hint=_gene_genus(gene), holds=holds, facts=facts)
+    _project_members(args, gene if not args.get("family") else "", family, found, looked, facts)
     return prefix + out + "\n\n" + _FAMILY_CAVEAT
+
+
+@projection
+def _project_members(rec, args, gene, family, found, looked, facts):
+    """mine_gene_family_members: one record per member gene. A gene given instead of a
+    family is an input, resolved by the mines whose families were `looked` up."""
+    rec.query("gene" if gene else "family", gene=gene, family=args.get("family"),
+              **{k: args.get(k) for k in ("taxon", "assembly", "annotation",
+                                          "member_assembly", "member_annotation")},
+              sort="genus,gene_id")
+    refs = facts.sources(rec)
+    asked = {m: refs.get(m) or records.mine(rec, m) for m in dict.fromkeys(looked)}
+    if gene:
+        ids = [g for genes in found.values() for g in genes]
+        tried = [attempt("id", "hit" if ids and m == looked[-1] else "miss", ref,
+                         ids if m == looked[-1] else (), "genes with a family assignment")
+                 for m, ref in asked.items()]
+        known, err = (next(iter(facts.absent.values()), (None, None)) if not family
+                      else (None, None))
+        rec.resolve(0, gene, tried, found.get(family, ()))
+        if len(found) > 1:
+            rec.note("family.several", "copies of this name are in "
+                     f"{len(found)} families; the members are of {family}.")
+        if not family:
+            if err:
+                rec.partial = True
+            rec.note("family.unassigned" if known else
+                     "gene.presence_unchecked" if err else "gene.not_found",
+                     "the gene exists but has no family assignment here." if known else
+                     "whether the gene exists could not be checked: unknown, not absent." if err
+                     else "no gene of this name in the mine asked.", retryable=bool(err))
+            rec.page("member", 0)
+            return
+    if facts.unanswered(rec, refs):
+        return
+    for mine, size in facts.absent.items():
+        if size is None:
+            rec.partial = True
+            rec.note("family.size_unchecked", "no members here, and whether the family exists "
+                     "could not be checked: unknown, not absent.", source=refs.get(mine),
+                     retryable=True)
+        else:
+            rec.note("family.none_in_scope" if size else "family.not_found",
+                     f"{mine} has the family, with {size:,} members, none in the scope asked."
+                     if size else f"{mine} has no members of this family.", "info",
+                     source=refs.get(mine))
+    rec.note("family.homology", "members share ancestry: homologs, paralogs included, not "
+             "orthologs.", "info")
+    base = "Gene.geneFamilyAssignments.geneFamily.primaryIdentifier"
+    for cells, held in facts.page():
+        gene_id = packets.text(cells["Gene.primaryIdentifier"])
+        name = str(cells[base] or family)
+        namespace, version = _family_set(name)
+        match = _QUALIFIED.match(gene_id or "")
+        rec.add("membership", facts.refs(held, refs), locator=f"{name} {gene_id}",
+                **records.gene_named(gene_id, assembly=cells["Gene.assemblyVersion"],
+                                     organism=f"{cells['Gene.organism.genus'] or ''} "
+                                              f"{cells['Gene.organism.species'] or ''}"),
+                family=name, namespace=namespace, version=version,
+                cultivar=match and match.group("stem").split(".gnm")[0])
+    rec.page("member", len(facts.items), facts.offset, pageable=True)
 
 
 # --- search by description -------------------------------------------------------------
@@ -1952,6 +2365,7 @@ def _gene_search(args) -> str:
         sort, col = "Gene.primaryIdentifier asc", 3
         nxt = ""
     title = f"Gene {'families' if kind == 'families' else 'search'} by description"
+    facts = _Facts()
 
     seen = {"empty": False}
 
@@ -1970,7 +2384,8 @@ def _gene_search(args) -> str:
     out = _execute(args, title, view, constraints, sort=sort,
                    assembly_col=None, subject_key="query",
                    subject_hint="description text: a product name",
-                   footer=footer, on_empty=empty)
+                   footer=footer, on_empty=empty, facts=facts)
+    _project_descriptions(args, kind, query, facts, col)
     # Agents search descriptions for gene names ('TFL1'), which descriptions rarely
     # carry. A name-like query that no description holds as a whole word gets one line
     # naming the tool that resolves names. It says nothing about the rows (part-word
@@ -1980,6 +2395,38 @@ def _gene_search(args) -> str:
             and (seen["empty"] or seen.get("no_whole_word"))):
         out = _cap(out + "\n" + name_pointer(query))
     return out
+
+
+@projection
+def _project_descriptions(rec, args, kind, query, facts, col):
+    """mine_gene_description: the genes, or families, whose description holds the text."""
+    rec.query(kind, query=query, search=kind, taxon=args.get("taxon"),
+              sort="size_desc,family" if kind == "families" else "gene_id")
+    refs = facts.sources(rec)
+    if facts.unanswered(rec, refs):
+        return
+    for cells, held in facts.page():
+        src = facts.refs(held, refs)
+        if kind == "families":
+            family = packets.text(cells["GeneFamily.primaryIdentifier"])
+            namespace, version = _family_set(family or "")
+            rec.add("family_match", src, locator=family, family=family, namespace=namespace,
+                    version=version, size=packets.whole(cells["GeneFamily.size"]),
+                    description=cells["GeneFamily.description"], match_fields=["description"])
+        else:
+            gene_id = packets.text(cells["Gene.primaryIdentifier"])
+            rec.add("gene_match", src, locator=gene_id, match_fields=["description"],
+                    description=cells["Gene.description"],
+                    **records.gene_named(gene_id, organism=f"{cells['Gene.organism.genus'] or ''}"
+                                         f" {cells['Gene.organism.species'] or ''}"))
+    partial = len(_partial_rows([row for row, _held in facts.items], query, col))
+    if partial:
+        rec.note("match.part_of_word", f"in {partial:,} of the {len(facts.items):,} matches the "
+                 "text occurs only inside a longer word.", "info")
+    rec.note("description.automated", "descriptions are transferred from a homolog, whose "
+             "species a bracketed name is: candidates, not shown functions.", "info")
+    rec.page("family" if kind == "families" else "gene", len(facts.items), facts.offset,
+             pageable=True)
 
 
 def name_pointer(query):
@@ -2022,8 +2469,12 @@ def _search_row(hit):
         organism_name += f" ({f['strain.identifier']})"
     version = ".".join(v for v in (f.get("assemblyVersion"), f.get("annotationVersion")) if v)
     desc = str(f.get("description") or "")
+    # The reply shows the first six; a structured record also takes the rest.
     return [hit.get("type", ""), ident, "" if name == ident else name, organism_name,
-            version, desc[:160] + ("…" if len(desc) > 160 else "")]
+            version, desc[:160] + ("…" if len(desc) > 160 else ""),
+            desc if len(desc) > 160 else None,
+            f.get("organism.name") or f.get("organism.shortName"), f.get("strain.identifier"),
+            hit.get("relevance")]
 
 
 def _search_all(mine, base, organisms):
@@ -2132,8 +2583,13 @@ def _keyword_search(args) -> str:
         return (fetched, items), all(not f.error and not f.incomplete for f in fetched)
 
     key = ("search", tuple(mines), query, category, genus, species)
+    facts = _Facts()
+    facts.mines, facts.view = mines, ["type", "identifier", "name", "organism", "version",
+                                      "short", "description", "taxon", "strain", "relevance"]
     result = _merged_result(key, compute)
     if result is None:
+        facts.pending = True
+        _project_hits(args, query, category, label, facts, notes)
         return (f"{title} — {query} [mines: {', '.join(mines)}]: STILL FETCHING. This "
                 f"result is large and the mines took longer than {TIME_BUDGET:g} s to "
                 "return it. The fetch carries on here: make the same call again to get the "
@@ -2157,7 +2613,38 @@ def _keyword_search(args) -> str:
     if not items and any(not f.error for f in fetched) and \
             tools_catalog.looks_like_gene_name(query.strip('"')):
         tail.append(name_pointer(query.strip('"')))
-    return _reply(args, title, query, fetched, items, head_extra=notes, tail_extra=tail)
+    out = _reply(args, title, query, fetched, items, head_extra=notes, tail_extra=tail,
+                 facts=facts, visible=6)
+    _project_hits(args, query, category, label, facts, notes)
+    return out
+
+
+@projection
+def _project_hits(rec, args, query, category, label, facts, notes):
+    """mine_search: one record per hit, and each mine's counts over its whole result."""
+    rec.query("keyword", query=query, category=category, taxon=label or args.get("taxon"),
+              sort="category,identifier")
+    refs = facts.sources(rec)
+    if facts.unanswered(rec, refs):
+        return
+    for text in notes:
+        rec.note("scope.not_narrowed", text)
+    for f in facts.fetched:
+        for facet, dimension in (("Category", "category"), ("organism.shortName", "organism")):
+            values = (getattr(f, "facets", {}) or {}).get(facet) or {}
+            rec.facets += [{"dimension": dimension, "label": str(value), "count": int(n),
+                            "scope": f.mine, "unit": "hit", "source_refs": [refs[f.mine]]}
+                           for value, n in sorted(values.items(), key=lambda kv: -kv[1])
+                           if str(value).strip() and not f.error]
+    for cells, held in facts.page():
+        attributes = [packets.native(name, value) for name, value in (
+            ("description", cells["description"] or cells["short"]),
+            ("version", cells["version"]), ("strain.identifier", cells["strain"])) if value]
+        rec.add("keyword_hit", facts.refs(held, refs), locator=cells["identifier"] or None,
+                category=cells["type"], native_id=cells["identifier"], label=cells["name"],
+                taxon=records.taxon(cells["taxon"]), attributes=attributes, matched_fields=[],
+                score=packets.number(cells["relevance"]), gaps={"matched_fields": "not_available"})
+    rec.page("hit", len(facts.items), facts.offset, pageable=True)
 
 
 # A trait search is a substring match on the mine's own trait names, and those are often
@@ -2208,13 +2695,14 @@ def _trait_candidates(query, items):
             if k]
 
 
-def _trait_miss(root, title, unit):
+def _trait_miss(root, title, unit, facts):
     """on_empty hook for mine_trait's QTL and GWAS queries: the miss, then the mine's trait vocabulary --
     the names that share a word with the query, and the most common names, since the
     mine's name for a trait is often a short form that shares no word with it."""
     def hook(mine, subject):
         head = f"{title} — {subject} [mine: {mine}]: no trait name contains {subject!r}."
         items, err = _trait_names(mine, root)
+        facts.suggested[mine] = ([], err)
         if err:
             return head + f" Listing {mine}'s trait names failed ({err})."
         if not items:
@@ -2228,6 +2716,9 @@ def _trait_miss(root, title, unit):
         else:
             lines.append(f"None of {mine}'s {len(items):,} trait names shares a word with it.")
         common = [(n, c) for n, c in items if (n, c) not in hits][:TRAIT_NAMES_SHOWN]
+        facts.suggested[mine] = ([(n, c, "shares a word with the query") for n, c in hits]
+                                 + [(n, c, "among the mine's most common trait names")
+                                    for n, c in common], None)
         lines.append(f"Most common of its {len(items):,} trait names ({unit} each): "
                      + ", ".join(f"{name} ({n:,})" for name, n in common))
         return "\n".join(lines)
@@ -2266,9 +2757,10 @@ def _chromosome_number(contig):
     return (int(m.group(1)), label) if m else None
 
 
-def _marker_chromosomes(args, markers):
+def _marker_chromosomes(args, markers, contigs=None):
     """{marker: {chromosome number: label}} from the mine's marker positions, over every
-    assembly that places the marker. -> (positions, failure text or "")."""
+    assembly that places the marker. -> (positions, failure text or ""). `contigs` collects
+    {marker: {full contig IDs}}."""
     found, failure = {}, ""
     scoped = {k: v for k, v in args.items() if k in ("taxon", "genus")}
     names = sorted(markers)
@@ -2283,12 +2775,14 @@ def _marker_chromosomes(args, markers):
             failure = text
         for row in rows:
             chrom = _chromosome_number(row[1]) if len(row) > 1 else None
+            if contigs is not None and len(row) > 1 and row[0] and row[1]:
+                contigs.setdefault(str(row[0]), set()).add(str(row[1]))
             if row and row[0] and chrom:
                 found.setdefault(str(row[0]), {}).setdefault(chrom[0], chrom[1])
     return found, failure
 
 
-def _linkage_group_placement(args):
+def _linkage_group_placement(args, facts):
     """Footer for mine_trait's QTLs: each linkage group placed on chromosomes by its QTLs'
     markers. Column 6 is QTL.linkageGroup.primaryIdentifier (map:group) and column 7
     QTL.markerNames ('a|b'), fixed by the view below."""
@@ -2302,7 +2796,9 @@ def _linkage_group_placement(args):
         markers = {m for ms in groups.values() for m in ms}
         if not markers:
             return ""
-        placed, failure = _marker_chromosomes(args, markers)
+        contigs = {}
+        placed, failure = _marker_chromosomes(args, markers, contigs)
+        facts.positions = (contigs, failure)
         if failure and not placed:
             return ("Linkage groups NOT placed on chromosomes: the marker positions could "
                     f"not be read ({failure[:200]}).")
@@ -2334,7 +2830,7 @@ def _linkage_group_placement(args):
     return footer
 
 
-def _trait_qtls(args) -> str:
+def _trait_qtls(args, facts) -> str:
     """Trait -> QTLs, with each linkage group placed on chromosomes by its QTLs' markers.
     Per-species mine only (see _plan's require_taxon)."""
     return _execute(
@@ -2344,21 +2840,21 @@ def _trait_qtls(args) -> str:
          "QTL.linkageGroup.primaryIdentifier", "QTL.markerNames"],
         [("QTL.trait.name", "CONTAINS", (args.get("trait") or "").strip())],
         assembly_col=None, subject_key="trait", require_taxon=True,
-        subject_hint="a trait name or part of one", footer=_linkage_group_placement(args),
-        on_empty=_trait_miss("QTL", "QTLs", "QTLs"))
+        subject_hint="a trait name or part of one", footer=_linkage_group_placement(args, facts),
+        on_empty=_trait_miss("QTL", "QTLs", "QTLs", facts), facts=facts)
 
 
 def _catalog_gwas_ids():
     """Ids of every gwas collection in the catalog, or None when none is loaded."""
     with _MINES_LOCK:
-        if "gwas" in _KNOWN:
-            return _KNOWN["gwas"]
+        if ("gwas", _epoch()) in _KNOWN:
+            return _KNOWN["gwas", _epoch()]
     ctl = tools_catalog.controller()
     ids = None
     if ctl is not None:
         ids = {c["id"] for c in ctl.collections if c.get("type") == "gwas" and c.get("id")}
     with _MINES_LOCK:
-        _KNOWN["gwas"] = ids
+        _KNOWN["gwas", _epoch()] = ids
     return ids
 
 
@@ -2399,7 +2895,7 @@ def _gwas_bridge(rows) -> str:
     return "\n".join(lines)
 
 
-def _trait_gwas(args) -> str:
+def _trait_gwas(args, facts) -> str:
     """Trait -> GWAS associations, most significant first. Per-species mine only.
 
     The gwas identifiers match the Data Store's gwas/ collection names exactly (e.g.
@@ -2413,7 +2909,8 @@ def _trait_gwas(args) -> str:
         sort="GWASResult.pValue asc", assembly_col=None, subject_key="trait",
         require_taxon=True, footer=_gwas_bridge,
         subject_hint="a trait name or part of one",
-        on_empty=_trait_miss("GWASResult", "GWAS associations", "associations"))
+        on_empty=_trait_miss("GWASResult", "GWAS associations", "associations", facts),
+        facts=facts)
 
 
 _TRAIT_KINDS = {"qtl": ("QTLs", _trait_qtls), "gwas": ("GWAS", _trait_gwas)}
@@ -2427,10 +2924,14 @@ def _mine_trait(args) -> str:
     kind = (args.get("kind") or "").strip().lower()
     if kind and kind not in _TRAIT_KINDS:
         return f"error: 'kind' must be 'qtl' or 'gwas', or omitted for both (got {kind!r})."
+    facts = {k: _Facts() for k in ([kind] if kind else _TRAIT_KINDS)}
     if kind:
-        return _TRAIT_KINDS[kind][1](args)
+        out = _TRAIT_KINDS[kind][1](args, facts[kind])
+        _project_trait(args, kind, facts)
+        return out
     with ThreadPoolExecutor(max_workers=2) as pool:
-        outs = list(pool.map(lambda k: _TRAIT_KINDS[k][1](args), _TRAIT_KINDS))
+        outs = list(pool.map(lambda k: _TRAIT_KINDS[k][1](args, facts[k]), _TRAIT_KINDS))
+    _project_trait(args, "both", facts)
     errors = [o for o in outs if o.startswith("error")]
     if len(errors) == len(outs):
         # The same argument problem (no taxon, no genus mine) fails both alike.
@@ -2446,19 +2947,173 @@ def _mine_trait(args) -> str:
     return "\n\n".join(sections)
 
 
+def _contig_assembly(contig):
+    """'<abbrev>.<strain>.gnmN' of a full contig ID, else None."""
+    match = re.match(r"[a-z]{4,6}\.[A-Za-z0-9_-]+\.gnm\d+", str(contig or ""))
+    return match.group(0) if match else None
+
+
+def _named_trait(label):
+    """A mine's trait: a name, with no ontology term beside it."""
+    return {"label": label, "accession": None, "relation": None, "relation_id": None,
+            "quality": None, "quality_id": None}
+
+
+def _add_qtl(rec, src, cells, facts):
+    study = packets.text(cells["QTL.qtlStudy.primaryIdentifier"])
+    markers = [m for m in str(cells["QTL.markerNames"] or "").split("|") if m]
+    on = OrderedDict()                              # contig -> the QTL's markers placed on it
+    contigs, failure = facts.positions
+    for marker in markers:
+        for contig in sorted(contigs.get(marker, ())):
+            on.setdefault(contig, []).append(marker)
+    rec.add("qtl", src, locator=f"{study or ''} {cells['QTL.name']}".strip(), study=study,
+            trait=_named_trait(cells["QTL.trait.name"]), name=cells["QTL.name"],
+            linkage_group=packets.text(cells["QTL.linkageGroup.name"]),
+            group_id=packets.text(cells["QTL.linkageGroup.primaryIdentifier"]),
+            markers=markers, lod=packets.quantity(cells["QTL.lod"]),
+            marker_r2=packets.quantity(cells["QTL.markerR2"]),
+            placements=[{"assembly": _contig_assembly(contig), "contig": contig,
+                         "markers": names, "basis": "positions of the QTL's own markers"}
+                        for contig, names in on.items()], citations=[],
+            gaps={"citations": "not_available", "population": "not_available",
+                  "taxon": "not_available",
+                  **({"markers": "not_available"} if not markers else {}),
+                  **({"placements": "failed" if failure else "not_available"}
+                     if not on else {})})
+
+
+def _add_association(rec, src, cells, known):
+    study = packets.text(cells["GWASResult.gwas.primaryIdentifier"])
+    p_value = packets.quantity(cells["GWASResult.pValue"])
+    odd = p_value and p_value["value"] is not None and not 0 <= p_value["value"] <= 1
+    if odd:
+        p_value["value"] = None                     # not a p-value: kept as written only
+    ref = rec.add("gwas", src, locator=f"{study or ''} {cells['GWASResult.markerName']}".strip(),
+                  study=study, marker=cells["GWASResult.markerName"], p_value=p_value,
+                  trait=_named_trait(cells["GWASResult.trait.name"]),
+                  collection=study if study in (known or ()) else None, citations=[],
+                  gaps={"citations": "not_available"})
+    if odd:
+        rec.note("value.out_of_range", "the mine's p-value is outside 0 to 1: read its raw "
+                 "text with care.", record=ref)
+
+
+@projection
+def _project_trait(rec, args, mode, facts_by_kind):
+    """mine_trait: a section per kind asked, each with its own page, sources and state."""
+    rec.query(mode, kind=None if mode == "both" else mode, trait=args.get("trait"),
+              taxon=args.get("taxon"), sort={"qtl": "trait,name", "gwas": "p_value"}.get(
+                  mode, "qtl: trait,name; gwas: p_value"))
+    if all(f.pending for f in facts_by_kind.values()):
+        rec.pending = True
+    refused = [f.error for f in facts_by_kind.values() if f.error]
+    if len(refused) == len(facts_by_kind):
+        rec.refuse("coverage.no_mine", refused[0])
+        return
+    declared = {}
+    for facts in facts_by_kind.values():
+        declared.update(facts.sources(rec))
+    known = _catalog_gwas_ids()
+    genus, species, _label, _err, _unresolved = _taxon_scope(args.get("taxon") or "")
+    for kind, facts in facts_by_kind.items():
+        refs = [declared[f.mine] for f in facts.fetched] or \
+            [declared[m] for m in facts.mines if m in declared]
+        read = [f for f in facts.fetched if not f.error]
+        gap = any(f.incomplete for f in read) or bool(facts.positions[1])
+        suggestions = []
+        for mine, (names, err) in facts.suggested.items():
+            if err:
+                rec.partial = gap = True
+                rec.note("vocabulary.not_read", f"{mine}'s trait names could not be listed.",
+                         source=declared[mine], retryable=True)
+            suggestions += [{"label": name, "count": n, "basis": basis,
+                             "source_refs": [declared[mine]]} for name, n, basis in names]
+        if facts.error:
+            rec.partial = True
+            rec.note("coverage.no_data" if not facts.covered else "section.failed",
+                     f"{kind}: {facts.error.removeprefix('error: ')}")
+            mine = genus.lower() + "mine"
+            refs = [declared.get(mine) or rec.source(
+                records.MINES, mine, state="not_checked", required=False,
+                reason=f"{kind} data was not read")]
+            declared[mine] = refs[0]
+        section = {"section": kind, "source_refs": refs, "suggestions": suggestions,
+                   "state": "not_checked" if facts.error or facts.pending else
+                   "failed" if not read else
+                   "partial" if gap or len(read) < len(facts.fetched) else "answered",
+                   "paging": None}
+        rec.sections.append(section)
+        if not read:
+            continue
+        section["paging"] = {"unit": "qtl" if kind == "qtl" else "association",
+                             "total": len(facts.items), "offset": facts.offset, "end": None,
+                             "pageable": True, "snapshot": None}
+        if facts.positions[1]:
+            rec.partial = True
+            rec.note("placements.not_read", "some marker positions could not be read, so a QTL "
+                     "without a placement is unplaced only as far as was checked.",
+                     retryable=True)
+        for cells, held in facts.page():
+            src = facts.refs(held, declared)
+            if kind == "qtl":
+                _add_qtl(rec, src, cells, facts)
+            else:
+                _add_association(rec, src, cells, known)
+    if species:
+        rec.note("taxon.genus_wide", f"this data is held for the genus {genus} and is not "
+                 "filtered by species: the study names what was mapped.", "info")
+
+
 def _marker_position(args) -> str:
     """Marker -> physical position on every assembly that carries it.
 
     Multi-assembly output is the point: a breeder needs the coordinate on THEIR reference,
     and one marker sits at a different position in each (gnm1/gnm2/gnm4 all differ)."""
-    return _execute(
+    facts = _Facts()
+    out = _execute(
         args, "Marker positions",
         ["GeneticMarker.name", "GeneticMarker.type",
          "GeneticMarker.chromosome.primaryIdentifier",
          "GeneticMarker.chromosomeLocation.start", "GeneticMarker.chromosomeLocation.end"],
         [("GeneticMarker", "LOOKUP", (args.get("marker") or "").strip())],
         assembly_col=None, subject_key="marker", require_taxon=True,
-        subject_hint="a marker name as the mine lists it")
+        subject_hint="a marker name as the mine lists it", facts=facts)
+    _project_positions(args, facts)
+    return out
+
+
+@projection
+def _project_positions(rec, args, facts):
+    """mine_marker_position: one placement per assembly that carries the marker."""
+    marker = (args.get("marker") or "").strip()
+    rec.query("marker", marker=marker, taxon=args.get("taxon"), sort="mine_columns")
+    refs = facts.sources(rec)
+    if facts.unanswered(rec, refs):
+        return
+    names = {f.mine: [str(row[0]) for row, held in facts.items if f.mine in held and row[0]]
+             for f in facts.fetched}
+    rec.resolve(0, marker, [attempt("id", "failed" if f.error else "hit" if names[f.mine] else
+                                    "miss", refs[f.mine], names[f.mine]) for f in facts.fetched],
+                [n for found in names.values() for n in found])
+    for cells, held in facts.page():
+        src = facts.refs(held, refs)
+        contig = packets.text(cells["GeneticMarker.chromosome.primaryIdentifier"])
+        start, end = (cells[f"GeneticMarker.chromosomeLocation.{k}"] for k in ("start", "end"))
+        assembly = _contig_assembly(contig)
+        low, high = packets.whole(start), packets.whole(end)
+        located = bool(assembly and contig and low and high and low <= high)
+        name = packets.text(cells["GeneticMarker.name"])
+        rec.add("placement", src, locator=f"{name} {contig or ''}".strip(), marker=name,
+                marker_type=packets.text(cells["GeneticMarker.type"]),
+                taxon=assembly and records.abbreviation_taxon(assembly.split(".")[0]),
+                assembly=assembly, chromosome_id=contig,
+                location=packets.interval("reported", assembly=assembly, contig=contig,
+                                          start=low, end=high, sources=src) if located else
+                packets.interval("missing"), gaps={} if located else
+                {"location": "not_available"}, raw_start=packets.text(start),
+                raw_end=packets.text(end))
+    rec.page("placement", len(facts.items), facts.offset, pageable=True)
 
 
 # --- registry -------------------------------------------------------------------------

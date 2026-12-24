@@ -189,7 +189,7 @@ def test_expression_is_rooted_at_expressionvalue(mine):
     ExpressionValue.feature - rooting at Gene would be a model error."""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["ExpressionValue > Value"],
                     "results": [["19.44"]]}
-    M._gene_expression({"gene": "Glyma.12G040000"})
+    M._mine_gene({"about": "expression", "gene": "Glyma.12G040000"})
     xml, params = _parse(mine["urls"][0])
     assert 'path="ExpressionValue.feature" op="LOOKUP"' in xml
     assert "sortOrder=\"ExpressionValue.value desc " in xml
@@ -203,7 +203,7 @@ def test_failed_query_is_not_reported_as_no_data(mine):
                     "error": "There isn't a specified constraint value and operation for "
                              "path Gene.assemblyVersion in the request; this constraint "
                              "is required."}
-    out = M._gene_proteins({"gene": "Glyma.12G040000"})
+    out = M._mine_gene({"about": "proteins", "gene": "Glyma.12G040000"})
     assert "rejected the query" in out
     assert "Gene.assemblyVersion" in out
     assert "no matches" not in out          # must NOT be mistaken for an empty result
@@ -215,14 +215,14 @@ def test_service_outage_is_distinguished_from_a_bad_query(mine):
     to retry later."""
     mine["body"] = {"wasSuccessful": False, "results": [],
                     "error": "Service failed. Please contact support."}
-    out = M._gene_families({"gene": "Glyma.12G040000"})
+    out = M._mine_gene({"about": "families", "gene": "Glyma.12G040000"})
     assert "query service is failing, not your query" in out
     assert "retry later" in out and "'mine'" not in out
 
 
 def test_valid_but_empty_is_its_own_message(mine):
     mine["body"] = {"wasSuccessful": True, "columnHeaders": [], "results": []}
-    out = M._gene_ontology({"gene": "NoSuchGene"})
+    out = M._mine_gene({"about": "ontology", "gene": "NoSuchGene"})
     # Every query (including the presence LOOKUP) returns zero rows here, so the gene
     # itself is unknown to the mine — which is what the reply must now say.
     assert "no gene matching 'NoSuchGene' in legumemine" in out
@@ -231,7 +231,7 @@ def test_valid_but_empty_is_its_own_message(mine):
 
 def test_non_dict_response_is_an_error_not_a_crash(mine):
     mine["body"] = ["unexpected"]
-    assert "unexpected" in M._gene_proteins({"gene": "G"}).lower()
+    assert "unexpected" in M._mine_gene({"about": "proteins", "gene": "G"}).lower()
 
 
 # --- assembly disambiguation ----------------------------------------------------------
@@ -241,7 +241,7 @@ def test_multiple_assemblies_are_flagged(mine):
     mine["body"] = {"wasSuccessful": True,
                     "columnHeaders": ["Gene > Name", "Gene > Assembly Version"],
                     "results": [["G", "gnm2"], ["G", "gnm4"], ["G", "gnm6"]]}
-    out = M._gene_proteins({"gene": "G"})
+    out = M._mine_gene({"about": "proteins", "gene": "G"})
     assert "matched 3 assemblies" in out and "gnm2, gnm4, gnm6" in out
 
 
@@ -249,7 +249,7 @@ def test_single_assembly_is_not_flagged(mine):
     mine["body"] = {"wasSuccessful": True,
                     "columnHeaders": ["Gene > Name", "Gene > Assembly Version"],
                     "results": [["G", "gnm4"]]}
-    assert "matched" not in M._gene_proteins({"gene": "G"})
+    assert "matched" not in M._mine_gene({"about": "proteins", "gene": "G"})
 
 
 def test_expression_does_not_claim_assemblies(mine):
@@ -258,7 +258,7 @@ def test_expression_does_not_claim_assemblies(mine):
     mine["body"] = {"wasSuccessful": True,
                     "columnHeaders": ["Feature > Name", "Sample > Identifier"],
                     "results": [["G", "SRR1"], ["G", "SRR2"]]}
-    assert "assemblies" not in M._gene_expression({"gene": "G"})
+    assert "assemblies" not in M._mine_gene({"about": "expression", "gene": "G"})
 
 
 # --- capping and counts ---------------------------------------------------------------
@@ -285,12 +285,12 @@ def test_a_large_result_is_fetched_whole_in_chunks(mine, monkeypatch):
     fetched now, in parallel chunks, and paged from the merged whole."""
     monkeypatch.setattr(M, "FETCH_CHUNK", 10)
     _paged(monkeypatch, mine, 25)
-    out = M._gene_expression({"gene": "G", "max_results": 5})
+    out = M._mine_gene({"about": "expression", "gene": "G", "max_results": 5})
     starts = sorted(int(urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
                         .get("start", ["0"])[0]) for u in mine["urls"] if "format=json" in u)
     assert starts == [0, 10, 20]
     assert "showing 5 of 25 row(s) — continue with offset=5" in out
-    nxt = M._gene_expression({"gene": "G", "max_results": 5, "offset": 20})
+    nxt = M._mine_gene({"about": "expression", "gene": "G", "max_results": 5, "offset": 20})
     assert "showing 21–25 of 25 row(s)" in nxt and "v0024" in nxt
     assert len([u for u in mine["urls"] if "format=json" in u]) == 3, "paging refetched"
 
@@ -299,39 +299,39 @@ def test_the_fetch_limit_is_reported_never_presented_as_the_total(mine, monkeypa
     monkeypatch.setattr(M, "FETCH_CHUNK", 10)
     monkeypatch.setattr(M, "FETCH_MAX", 20)
     _paged(monkeypatch, mine, 25)
-    out = M._gene_expression({"gene": "G"})
+    out = M._mine_gene({"about": "expression", "gene": "G"})
     assert "INCOMPLETE — legumemine: fetched the first 20 of 25 rows" in out
 
 
 def test_a_failed_chunk_keeps_the_rows_before_it_and_says_so(mine, monkeypatch):
     monkeypatch.setattr(M, "FETCH_CHUNK", 10)
     _paged(monkeypatch, mine, 25, fail_at=10)
-    out = M._gene_expression({"gene": "G"})
+    out = M._mine_gene({"about": "expression", "gene": "G"})
     assert "INCOMPLETE — legumemine: rows from 10 on could not be fetched" in out
     assert "10 row(s)" in out
 
 
 def test_no_count_request_when_results_are_under_the_cap(mine):
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["V"], "results": [["1"]]}
-    M._gene_proteins({"gene": "G", "max_results": 50})
+    M._mine_gene({"about": "proteins", "gene": "G", "max_results": 50})
     assert not any("format=count" in u for u in mine["urls"])
 
 
 def test_a_failed_count_does_not_sink_the_query(mine):
     mine["count"] = "not-a-number"
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["V"], "results": [["1"]]}
-    out = M._gene_expression({"gene": "G", "max_results": 1})
+    out = M._mine_gene({"about": "expression", "gene": "G", "max_results": 1})
     assert "Expression values" in out and "error" not in out.lower()
 
 
 def test_max_results_sets_the_page_not_the_fetch(mine):
-    M._gene_proteins({"gene": "G", "max_results": 99999})
+    M._mine_gene({"about": "proteins", "gene": "G", "max_results": 99999})
     assert f"size={M.FETCH_CHUNK}" in mine["urls"][0]
 
 
 # --- mine selection -------------------------------------------------------------------
 def test_default_mine_is_used_and_named(mine):
-    out = M._gene_proteins({"gene": "G"})
+    out = M._mine_gene({"about": "proteins", "gene": "G"})
     assert f"[mine: {M.MINE}]" in out
     assert f"/{M.MINE}/service" in mine["urls"][0]
 
@@ -392,7 +392,7 @@ def test_taxon_routes_to_the_species_mine():
 
 
 def test_a_stray_mine_argument_does_not_narrow_the_routing(mine, catalog):
-    M._gene_proteins({"gene": "Glyma.12G040000", "taxon": "Glycine max",
+    M._mine_gene({"about": "proteins", "gene": "Glyma.12G040000", "taxon": "Glycine max",
                       "mine": "legumemine"})
     queried = {u.split("/service/")[0].rsplit("/", 1)[-1] for u in mine["urls"]}
     assert queried == {"legumemine", "glycinemine"}
@@ -401,8 +401,8 @@ def test_a_stray_mine_argument_does_not_narrow_the_routing(mine, catalog):
 def test_breeding_tools_require_a_taxon(mine):
     """QTL/GWAS/marker classes are absent from legumemine, so defaulting there would
     produce a model error rather than an honest empty result."""
-    for fn, arg in ((M._trait_qtls, {"trait": "seed protein"}),
-                    (M._trait_gwas, {"trait": "seed protein"}),
+    for fn, arg in ((M._mine_trait, {"kind": "qtl", "trait": "seed protein"}),
+                    (M._mine_trait, {"kind": "gwas", "trait": "seed protein"}),
                     (M._marker_position, {"marker": "ss715614263"})):
         out = fn(arg)
         assert "missing 'taxon'" in out
@@ -413,14 +413,14 @@ def test_breeding_tools_require_a_taxon(mine):
 def test_breeding_tools_use_the_routed_mine(mine):
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["QTL > Name"],
                     "results": [["Seed protein 1-1"]]}
-    out = M._trait_qtls({"trait": "seed protein", "taxon": "Phaseolus vulgaris"})
+    out = M._mine_trait({"kind": "qtl", "trait": "seed protein", "taxon": "Phaseolus vulgaris"})
     assert "[mine: phaseolusmine]" in out
     assert "/phaseolusmine/service" in mine["urls"][0]
 
 
 def test_gene_tools_do_not_require_a_taxon(mine):
     """Gene family / function data IS in legumemine, so those default there."""
-    assert f"[mine: {M.MINE}]" in M._gene_proteins({"gene": "G"})
+    assert f"[mine: {M.MINE}]" in M._mine_gene({"about": "proteins", "gene": "G"})
 
 
 # --- symbol resolution ----------------------------------------------------------------
@@ -664,7 +664,7 @@ def test_duplicate_column_names_are_disambiguated():
 
 def test_gwas_is_sorted_most_significant_first(mine):
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["p"], "results": [["1e-11"]]}
-    M._trait_gwas({"trait": "seed protein", "taxon": "Glycine max"})
+    M._mine_trait({"kind": "gwas", "trait": "seed protein", "taxon": "Glycine max"})
     xml, _ = _parse(mine["urls"][0])
     assert 'sortOrder="GWASResult.pValue asc ' in xml
 
@@ -677,7 +677,7 @@ def test_species_without_a_mine_is_refused_without_a_doomed_query(mine, catalog)
 
     The catalog does not list viciamine, so the name is probed once (/service/version)
     and then refused. What must never happen again is issuing the QUERY itself."""
-    out = M._trait_qtls({"trait": "seed protein", "taxon": "Vicia villosa"})
+    out = M._mine_trait({"kind": "qtl", "trait": "seed protein", "taxon": "Vicia villosa"})
     assert "has no InterMine" in out
     assert "not an outage" in out
     assert "lis_find(taxon='Vicia villosa', type='qtl')" in out
@@ -705,7 +705,7 @@ def test_a_live_mine_the_catalog_omits_is_probed_rather_than_refused(mine, catal
     fixture: as of 2026-12-22 cajanusmine holds no QTLs.)"""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["QTL > Name"],
                     "results": [["qSeed-1"]]}
-    out = M._trait_qtls({"trait": "seed protein", "taxon": "Cajanus cajan"})
+    out = M._mine_trait({"kind": "qtl", "trait": "seed protein", "taxon": "Cajanus cajan"})
     assert "has no InterMine" not in out
     assert "cajanusmine" in out
     assert any("/query/results" in u for u in mine["urls"]), "the query must be issued"
@@ -714,8 +714,8 @@ def test_a_live_mine_the_catalog_omits_is_probed_rather_than_refused(mine, catal
 def test_the_existence_probe_is_asked_once_per_mine(mine, catalog):
     """The probe only pays for itself if it is cached; otherwise every call to a
     catalog-unlisted mine costs an extra round trip."""
-    M._trait_qtls({"trait": "seed", "taxon": "Vicia villosa"})
-    M._trait_qtls({"trait": "pod", "taxon": "Vicia villosa"})
+    M._mine_trait({"kind": "qtl", "trait": "seed", "taxon": "Vicia villosa"})
+    M._mine_trait({"kind": "qtl", "trait": "pod", "taxon": "Vicia villosa"})
     probes = [u for u in mine["urls"] if u.endswith("/version")]
     assert len(probes) == 1, f"expected one probe, got {len(probes)}"
 
@@ -725,9 +725,9 @@ def test_a_species_with_a_mine_still_routes_there(mine, catalog):
     glycinemine and phaseolusmine, and both must still be reached."""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["QTL > Name"],
                     "results": [["Seed protein 1-1"]]}
-    assert "[mine: glycinemine]" in M._trait_qtls({"trait": "protein",
+    assert "[mine: glycinemine]" in M._mine_trait({"kind": "qtl", "trait": "protein",
                                                    "taxon": "Glycine max"})
-    assert "[mine: phaseolusmine]" in M._trait_qtls({"trait": "protein",
+    assert "[mine: phaseolusmine]" in M._mine_trait({"kind": "qtl", "trait": "protein",
                                                      "taxon": "Phaseolus vulgaris"})
     # Queries go to the routed mines. Reading another mine's data model, to decide
     # whether to suggest querying it too, is not a query.
@@ -761,7 +761,7 @@ def test_without_a_catalog_routing_falls_back_to_the_guess(mine):
     assert M._resolve_mine({"taxon": "Vicia villosa"}) == ("viciamine", None)
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["QTL > Name"],
                     "results": [["X"]]}
-    out = M._trait_qtls({"trait": "protein", "taxon": "Vicia villosa"})
+    out = M._mine_trait({"kind": "qtl", "trait": "protein", "taxon": "Vicia villosa"})
     assert "[mine: viciamine]" in out and "/viciamine/service" in mine["urls"][0]
 
 
@@ -773,9 +773,9 @@ def test_an_identical_query_is_not_reissued(mine):
     duplicate. A second identical call must cost nothing."""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["Gene > Name"],
                     "results": [["Glyma.12G040000"]]}
-    first = M._gene_families({"gene": "Glyma.12G040000"})
+    first = M._mine_gene({"about": "families", "gene": "Glyma.12G040000"})
     assert len(mine["urls"]) == 1
-    assert M._gene_families({"gene": "Glyma.12G040000"}) == first
+    assert M._mine_gene({"about": "families", "gene": "Glyma.12G040000"}) == first
     assert len(mine["urls"]) == 1, "the second identical query must not hit the network"
 
 
@@ -785,10 +785,12 @@ def test_the_cache_key_separates_scope_and_query_but_not_page(mine):
     fetched once, and a different page of it costs nothing."""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["Gene > Name"],
                     "results": [["G"]]}
-    M._gene_families({"gene": "G"})
-    M._gene_families({"gene": "G", "taxon": "Glycine max"})  # other mines, filtered
-    M._gene_families({"gene": "OTHER"})                      # different xml
-    M._gene_families({"gene": "G", "max_results": 3})        # same question, other page
+    M._mine_gene({"about": "families", "gene": "G"})
+    # other mines, filtered
+    M._mine_gene({"about": "families", "gene": "G", "taxon": "Glycine max"})
+    M._mine_gene({"about": "families", "gene": "OTHER"})                      # different xml
+    # same question, other page
+    M._mine_gene({"about": "families", "gene": "G", "max_results": 3})
     queries = [u for u in mine["urls"] if "/query/results" in u]
     assert len(queries) == 3 and len(set(queries)) == 3
 
@@ -815,11 +817,11 @@ def test_errors_are_not_cached_so_a_retry_really_retries(mine):
     'retry later' advice we hand back would be a lie."""
     mine["body"] = {"wasSuccessful": False, "results": [],
                     "error": "Service failed. Please contact support."}
-    assert "query service is failing" in M._gene_families({"gene": "G"})
+    assert "query service is failing" in M._mine_gene({"about": "families", "gene": "G"})
     assert len(mine["urls"]) == 1
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["Gene > Name"],
                     "results": [["G"]]}
-    out = M._gene_families({"gene": "G"})
+    out = M._mine_gene({"about": "families", "gene": "G"})
     assert len(mine["urls"]) == 2, "the retry must actually reach the mine"
     assert "Gene families" in out and "error" not in out.lower()
 
@@ -839,9 +841,9 @@ def test_reset_cache_clears_it(mine):
     """The hook tests rely on; without it every test would inherit the last one's rows."""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["Gene > Name"],
                     "results": [["G"]]}
-    M._gene_families({"gene": "G"})
+    M._mine_gene({"about": "families", "gene": "G"})
     M.reset_cache()
-    M._gene_families({"gene": "G"})
+    M._mine_gene({"about": "families", "gene": "G"})
     assert len(mine["urls"]) == 2
 
 
@@ -973,7 +975,7 @@ def test_a_trait_miss_lists_the_names_that_share_a_word(mine):
     """Trait names are often codes or short forms; the miss shows the mine's own names
     near the query, so the next call can use one."""
     mine["body"] = _trait_body()
-    out = M._trait_qtls({"trait": "flowering", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "qtl", "trait": "flowering", "taxon": "Glycine max"})
     assert "no trait name contains 'flowering'" in out
     assert out.index("sharing a word") < out.index("First flower (12)") < out.index("Most common")
     assert "Most common of its 3 trait names (QTLs each): SCN (40), Seed protein (30)" in out
@@ -982,7 +984,7 @@ def test_a_trait_miss_lists_the_names_that_share_a_word(mine):
 
 def test_a_trait_miss_with_no_near_name_lists_the_commonest(mine):
     mine["body"] = _trait_body()
-    out = M._trait_qtls({"trait": "cyst nematode", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "qtl", "trait": "cyst nematode", "taxon": "Glycine max"})
     assert "None of glycinemine's 3 trait names shares a word" in out
     assert out.index("SCN (40)") < out.index("Seed protein (30)") < out.index("First flower")
 
@@ -992,7 +994,7 @@ def test_trait_matching_needs_real_shared_words(mine):
     mine["body"] = _trait_body([{"item": "Seed Cys", "count": 9},
                                 {"item": "Soybean mosaic virus", "count": 50},
                                 {"item": "Soybean cyst nematode", "count": 2}])
-    out = M._trait_qtls({"trait": "soybean cyst nematode", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "qtl", "trait": "soybean cyst nematode", "taxon": "Glycine max"})
     shared = out.split("Most common")[0]
     assert "Seed Cys" not in shared
     assert shared.index("Soybean cyst nematode") < shared.index("Soybean mosaic virus")
@@ -1000,14 +1002,14 @@ def test_trait_matching_needs_real_shared_words(mine):
 
 def test_the_gwas_tool_lists_its_own_trait_names(mine):
     mine["body"] = _trait_body()
-    out = M._trait_gwas({"trait": "flowering", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "gwas", "trait": "flowering", "taxon": "Glycine max"})
     assert _column_requests(mine, "GWASResult") and "associations each" in out
 
 
 def test_a_failed_trait_listing_is_reported_and_retried(mine):
     """A failure is not a finding, and is never cached."""
     mine["body"] = _trait_body(fail=True)
-    out = M._trait_qtls({"trait": "flowering", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "qtl", "trait": "flowering", "taxon": "Glycine max"})
     assert "trait names failed" in out
     before = len(_column_requests(mine, "QTL"))
     M._trait_names("glycinemine", "QTL")
@@ -1028,7 +1030,7 @@ def test_gwas_output_hands_the_study_id_to_lis_files(mine, catalog):
     a docstring the model never sees — so the association result and the underlying data
     stayed one undiscovered call apart."""
     mine["body"] = _gwas_body()
-    out = M._trait_gwas({"trait": "seed protein", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "gwas", "trait": "seed protein", "taxon": "Glycine max"})
     assert "lis_files(collection='mixed.gwas.Bandillo_Jarquin_2015')" in out
 
 
@@ -1038,7 +1040,7 @@ def test_an_identifier_absent_from_the_catalog_is_not_claimed(mine, catalog):
     body = _gwas_body()
     body["results"] = [["seed protein", "m1", "1e-9", "mixed.gwas.Nobody_2099"]]
     mine["body"] = body
-    out = M._trait_gwas({"trait": "seed protein", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "gwas", "trait": "seed protein", "taxon": "Glycine max"})
     assert "No gwas/ collection in the catalog is named" in out
     assert "lis_files(collection='mixed.gwas.Nobody_2099')" not in out
 
@@ -1047,7 +1049,7 @@ def test_without_a_catalog_the_bridge_is_a_suggestion_not_a_claim(mine):
     """With nothing to check against, the hand-off must be offered without asserting the
     collection exists."""
     mine["body"] = _gwas_body()
-    out = M._trait_gwas({"trait": "seed protein", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "gwas", "trait": "seed protein", "taxon": "Glycine max"})
     assert "may reach the underlying data" in out and "Not verified" in out
     assert "ARE LIS Data Store" not in out
 
@@ -1055,7 +1057,7 @@ def test_without_a_catalog_the_bridge_is_a_suggestion_not_a_claim(mine):
 def test_the_bridge_is_absent_when_there_are_no_rows(mine, catalog):
     """An empty result must not carry a hand-off to a collection nobody named."""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["x"], "results": []}
-    out = M._trait_gwas({"trait": "nothing", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "gwas", "trait": "nothing", "taxon": "Glycine max"})
     assert "lis_files" not in out and "no trait name contains 'nothing'" in out
 
 
@@ -1070,7 +1072,7 @@ def test_empty_result_separates_unknown_gene_from_no_annotations(mine, monkeypat
         return {"wasSuccessful": True, "columnHeaders": ["Gene > Primary Identifier"],
                 "results": [["glyma.Wm82.gnm4.ann1.Glyma.12G040000"]]}
     monkeypatch.setattr(M, "_get", fake)
-    out = M._gene_ontology({"gene": "Glyma.12G040000"})
+    out = M._mine_gene({"about": "ontology", "gene": "Glyma.12G040000"})
     assert "exists in legumemine" in out and "has no ontology annotations" in out
     assert "check the identifier" not in out
 
@@ -1079,7 +1081,7 @@ def test_a_failed_count_still_fetches_the_whole_result(mine, monkeypatch):
     """Without a total the chunks run one after another until one comes back short."""
     monkeypatch.setattr(M, "FETCH_CHUNK", 10)
     _paged(monkeypatch, mine, 25, count_fails=True)
-    out = M._gene_ontology({"gene": "G"})
+    out = M._mine_gene({"about": "ontology", "gene": "G"})
     assert "25 row(s)" in out and "INCOMPLETE" not in out
 
 
@@ -1087,7 +1089,7 @@ def test_a_failed_count_at_the_fetch_limit_says_the_total_is_unknown(mine, monke
     monkeypatch.setattr(M, "FETCH_CHUNK", 10)
     monkeypatch.setattr(M, "FETCH_MAX", 20)
     _paged(monkeypatch, mine, 25, count_fails=True)
-    out = M._gene_ontology({"gene": "G"})
+    out = M._mine_gene({"about": "ontology", "gene": "G"})
     assert "stopped at the 20-row fetch limit" in out and "could not be counted" in out
 
 
@@ -1145,14 +1147,14 @@ def test_expression_names_each_studys_unit_and_warns_when_they_mix(mine):
                         ["glyma.Wm82.gnm2.ann1.Glyma.12G040000", "S1", "root", "studyA", "TPM", "88.1"],
                         ["glyma.Wm82.gnm2.ann1.Glyma.12G040000", "S2", "leaf", "studyA", "TPM", "12.0"],
                         ["glyma.Wm82.gnm2.ann1.Glyma.12G040000", "S3", "nodule", "studyB", "FPKM", "40.2"]]}
-    out = M._gene_expression({"gene": "Glyma.12G040000"})
+    out = M._mine_gene({"about": "expression", "gene": "Glyma.12G040000"})
     assert "NOTE: these rows mix 2 studies in different units (FPKM, TPM)" in out
     assert "studyA [TPM]: 2 row(s)" in out and "studyB [FPKM]: 1 row(s)" in out
     assert "glyma.Wm82.gnm2.ann1.Glyma.12G040000" in out     # the assembly travels
 
 
 def test_expression_source_filter_constrains_the_query(mine):
-    M._gene_expression({"gene": "Glyma.12G040000", "source": "studyA"})
+    M._mine_gene({"about": "expression", "gene": "Glyma.12G040000", "source": "studyA"})
     xml, _ = _parse(mine["urls"][0])
     assert ('path="ExpressionValue.sample.source.primaryIdentifier" op="=" '
             'value="studyA"') in xml
@@ -1161,7 +1163,7 @@ def test_expression_source_filter_constrains_the_query(mine):
 def test_an_unresolvable_taxon_is_a_name_problem_not_a_missing_mine(mine, catalog):
     """With a catalog loaded, a typo must not become 'soybeen has no InterMine' — that
     reads as a fact about the data. The reply is about the name, and nothing is queried."""
-    out = M._trait_qtls({"trait": "seed protein", "taxon": "soybeen"})
+    out = M._mine_trait({"kind": "qtl", "trait": "seed protein", "taxon": "soybeen"})
     assert "does not match any taxon in the LIS catalog" in out
     assert "has no InterMine" not in out
     assert all("/query/results" not in u for u in mine["urls"])   # probed, never queried
@@ -1269,7 +1271,7 @@ def test_every_mine_tool_pages_a_list_too_long_for_one_reply(mine):
     mine["count"] = "500"
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["V"],
                     "results": [["x" * 200] for _ in range(500)]}
-    out = M._gene_expression({"gene": "G", "max_results": 500})
+    out = M._mine_gene({"about": "expression", "gene": "G", "max_results": 500})
     assert "truncated to" not in out
     shown = sum(1 for line in out.splitlines() if line.startswith("  x"))
     assert 0 < shown < 500 and f"continue with offset={shown}" in out
@@ -1492,7 +1494,7 @@ def test_a_gene_tool_queries_legumemine_and_the_genus_mine_and_marks_each_row(
                      "glycinemine": [["Glyma.12G040000", "gnm4"], ["Glyma.12G040000", "gnm6"]]})
     monkeypatch.setattr(M, "_get", lambda url, accept="application/json":
                         asked.append(url) or fake(url, accept))
-    out = M._gene_proteins({"gene": "Glyma.12G040000"})
+    out = M._mine_gene({"about": "proteins", "gene": "Glyma.12G040000"})
     assert {u.split("/service/")[0].rsplit("/", 1)[-1] for u in asked
             if "/query/results" in u} == {"legumemine", "glycinemine"}
     assert "[mines: legumemine, glycinemine]" in out
@@ -1514,7 +1516,7 @@ def test_rows_spelled_differently_in_the_two_mines_are_one_row(mine, catalog, mo
     ids = ("arahy.Tifrunner.gnm2.ann1.Arahy.GHMM2H", "arahy.Tifrunner.gnm2.ann1.GHMM2H")
     monkeypatch.setattr(M, "_get", _by_mine({"legumemine": [[ids[0], "gnm2"]],
                                              "arachismine": [[ids[1], "gnm2"]]}))
-    out = M._gene_proteins({"gene": ids[0]})
+    out = M._mine_gene({"about": "proteins", "gene": ids[0]})
     assert "legumemine and arachismine agree on all 1 row(s)" in out
     assert f"  {ids[0]} | gnm2" in out and "| both" not in out
 
@@ -1522,7 +1524,7 @@ def test_rows_spelled_differently_in_the_two_mines_are_one_row(mine, catalog, mo
 def test_a_failed_mine_leaves_partial_results_from_the_other(mine, catalog, monkeypatch):
     monkeypatch.setattr(M, "_get", _by_mine({"legumemine": [["Glyma.12G040000", "gnm4"]],
                                              "_fail": ("glycinemine",)}))
-    out = M._gene_proteins({"gene": "Glyma.12G040000"})
+    out = M._mine_gene({"about": "proteins", "gene": "Glyma.12G040000"})
     assert "PARTIAL RESULTS — glycinemine FAILED" in out
     assert "The rows below come only from legumemine" in out
     assert "Glyma.12G040000 | gnm4" in out
@@ -1531,7 +1533,7 @@ def test_a_failed_mine_leaves_partial_results_from_the_other(mine, catalog, monk
 
 
 def test_taxon_filters_rows_and_adds_its_genus_mine(mine, catalog):
-    M._gene_proteins({"gene": "Phvul.001G000100", "taxon": "phavu"})
+    M._mine_gene({"about": "proteins", "gene": "Phvul.001G000100", "taxon": "phavu"})
     queried = {u.split("/service/")[0].rsplit("/", 1)[-1] for u in mine["urls"]}
     assert queried == {"legumemine", "phaseolusmine"}
     xml, _ = _parse(mine["urls"][0])
@@ -1543,7 +1545,7 @@ def test_a_tool_whose_data_is_only_in_genus_mines_never_asks_legumemine(mine, ca
     """legumemine's model has no QTL class: asking it would fail, not answer."""
     mine["body"] = {"wasSuccessful": True, "columnHeaders": ["QTL > Name"],
                     "results": [["Seed protein 1-1"]]}
-    out = M._trait_qtls({"trait": "seed protein", "taxon": "soybean"})
+    out = M._mine_trait({"kind": "qtl", "trait": "seed protein", "taxon": "soybean"})
     assert "[mine: glycinemine]" in out
     assert not any("/legumemine/" in u for u in mine["urls"])
 
@@ -1559,7 +1561,7 @@ def test_a_gene_id_spelled_differently_is_retried(mine, monkeypatch):
         return {"wasSuccessful": True, "columnHeaders": ["Gene > Name", "Assembly"],
                 "results": [["GHMM2H", "gnm2"]] if hit else []}
     monkeypatch.setattr(M, "_get", fake)
-    out = M._gene_proteins({"gene": "arahy.Tifrunner.gnm2.ann1.Arahy.GHMM2H",
+    out = M._mine_gene({"about": "proteins", "gene": "arahy.Tifrunner.gnm2.ann1.Arahy.GHMM2H",
                             "taxon": "Arachis hypogaea"})
     assert ("spells arahy.Tifrunner.gnm2.ann1.Arahy.GHMM2H as "
             "arahy.Tifrunner.gnm2.ann1.GHMM2H; its rows are for that ID.") in out
@@ -1586,11 +1588,11 @@ def test_a_slow_fetch_replies_still_fetching_and_the_next_call_collects_it(
                 "results": [["G1"], ["G2"]]}
     monkeypatch.setattr(M, "_get", slow)
     monkeypatch.setattr(M, "TIME_BUDGET", 0.05)
-    first = M._gene_proteins({"gene": "G"})
+    first = M._mine_gene({"about": "proteins", "gene": "G"})
     assert "STILL FETCHING" in first and "make the same call again" in first
     release.set()
     monkeypatch.setattr(M, "TIME_BUDGET", 5)
-    second = M._gene_proteins({"gene": "G"})
+    second = M._mine_gene({"about": "proteins", "gene": "G"})
     assert "G1" in second and "G2" in second
     assert len(calls) == 1, "the second call must collect the first fetch, not refetch"
 
@@ -1787,7 +1789,7 @@ def test_mines_that_differ_keep_the_per_row_detail(mine, catalog, monkeypatch):
     ids = ("glyma.Wm82.gnm4.ann1.Glyma.12G040000", "glyma.Wm82.gnm6.ann1.Glyma.12G040000")
     monkeypatch.setattr(M, "_get", _by_mine({"legumemine": [[ids[0], "gnm4"]],
                                              "glycinemine": [[ids[1], "gnm6"]]}))
-    out = M._gene_proteins({"gene": "Glyma.12G040000", "taxon": "Glycine max"})
+    out = M._mine_gene({"about": "proteins", "gene": "Glyma.12G040000", "taxon": "Glycine max"})
     assert "Merged: 2 distinct row(s): 0 in both, 1 legumemine only, 1 glycinemine only" in out
     assert "| legumemine" in out and "| glycinemine" in out
     assert "agree on all" not in out
@@ -1889,7 +1891,7 @@ def test_qtl_linkage_groups_are_placed_by_their_markers(mine):
         "Satt183": ["glyma.Wm82.gnm4.Gm16", "glyma.Wm82.gnm5.Chr16"],
         "Satt215": ["glyma.Wm82.gnm4.Gm16"],
         "Satt238": ["glyma.Wm82.gnm4.Gm19"], "Satt523": ["glyma.Wm82.gnm4.Gm10"]})
-    out = M._trait_qtls({"trait": "pod dehiscence", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "qtl", "trait": "pod dehiscence", "taxon": "Glycine max"})
     assert "Satt183|Satt215" in out                      # markers are shown in the table
     assert "GmComposite2003:J → Gm16 (2 of 3 marker(s) placed)" in out
     assert "GmComposite2003:L → split: " in out and "Gm19 (1)" in out and "Gm10 (1)" in out
@@ -1902,7 +1904,7 @@ def test_qtl_linkage_groups_are_placed_by_their_markers(mine):
 
 def test_qtl_placement_says_when_marker_positions_could_not_be_read(mine):
     mine["body"] = _qtl_body(_POD, {}, fail_markers=True)
-    out = M._trait_qtls({"trait": "pod dehiscence", "taxon": "Glycine max"})
+    out = M._mine_trait({"kind": "qtl", "trait": "pod dehiscence", "taxon": "Glycine max"})
     assert "Linkage groups NOT placed on chromosomes: the marker positions could not be read" in out
     assert "→ not placed" not in out                     # never read a failure as 'none'
 
@@ -1910,7 +1912,7 @@ def test_qtl_placement_says_when_marker_positions_could_not_be_read(mine):
 def test_marker_positions_are_queried_in_batches(mine, monkeypatch):
     monkeypatch.setattr(M, "MARKER_BATCH", 2)
     mine["body"] = _qtl_body(_POD, {"Satt183": ["glyma.Wm82.gnm4.Gm16"]})
-    M._trait_qtls({"trait": "pod dehiscence", "taxon": "Glycine max"})
+    M._mine_trait({"kind": "qtl", "trait": "pod dehiscence", "taxon": "Glycine max"})
     queries = [_parse(u)[0] for u in mine["urls"] if "/query/results" in u]
     assert sum('path="GeneticMarker.name" op="ONE OF"' in x for x in queries) == 3   # 6 markers
 
@@ -1960,11 +1962,12 @@ def test_a_longer_symbol_keeps_the_mines_spelling_over_the_catalogs_lowercase(mi
 
 
 # --- the merged tools: mine_gene and mine_trait ----------------------------------------
+@pytest.mark.stubbed_results
 def test_mine_gene_dispatches_on_about_and_checks_its_arguments(monkeypatch):
     seen = []
     for aspect in M._GENE_ASPECTS:
         monkeypatch.setitem(M._GENE_ASPECTS, aspect,
-                            lambda args, _a=aspect: seen.append(_a) or f"rows of {_a}")
+                            lambda args, _facts, _a=aspect: seen.append(_a) or f"rows of {_a}")
     assert M._mine_gene({"gene": "g", "about": "Ontology"}) == "rows of ontology"
     assert M._mine_gene({"gene": "g", "about": "genes"}).startswith(
         "error: 'about' must be one of families, ontology, proteins, expression")
@@ -1974,22 +1977,25 @@ def test_mine_gene_dispatches_on_about_and_checks_its_arguments(monkeypatch):
         "rows of expression")
 
 
+@pytest.mark.stubbed_results
 def test_expression_picks_one_copy_of_a_bare_name_by_assembly(monkeypatch):
     """The other aspects filter on Gene.assemblyVersion; expression reaches the gene
     through ExpressionValue.feature, whose ID carries the assembly and annotation."""
     captured = {}
     monkeypatch.setattr(M, "_execute", lambda args, title, view, constraints, **kw:
                         captured.setdefault("c", constraints) and "ok")
-    M._gene_expression({"gene": "Glyma.12G040000", "assembly": "gnm4", "annotation": "ann1"})
+    M._mine_gene({"about": "expression", "gene": "Glyma.12G040000", "assembly": "gnm4",
+                  "annotation": "ann1"})
     assert ("ExpressionValue.feature.primaryIdentifier", "CONTAINS", ".gnm4.") in captured["c"]
     assert ("ExpressionValue.feature.primaryIdentifier", "CONTAINS", ".ann1.") in captured["c"]
 
 
 def _stub_traits(monkeypatch, qtl, gwas):
-    monkeypatch.setitem(M._TRAIT_KINDS, "qtl", ("QTLs", lambda args: qtl))
-    monkeypatch.setitem(M._TRAIT_KINDS, "gwas", ("GWAS", lambda args: gwas))
+    monkeypatch.setitem(M._TRAIT_KINDS, "qtl", ("QTLs", lambda args, _facts: qtl))
+    monkeypatch.setitem(M._TRAIT_KINDS, "gwas", ("GWAS", lambda args, _facts: gwas))
 
 
+@pytest.mark.stubbed_results
 def test_mine_trait_shows_both_kinds_and_pages_each_by_name(monkeypatch):
     _stub_traits(monkeypatch, "QTLs — showing 1–50 of 80 row(s) — continue with offset=50",
                  "GWAS associations — 3 row(s)")
@@ -2000,6 +2006,7 @@ def test_mine_trait_shows_both_kinds_and_pages_each_by_name(monkeypatch):
     assert M._mine_trait({"trait": "yield", "kind": "eqtl"}).startswith("error: 'kind'")
 
 
+@pytest.mark.stubbed_results
 def test_mine_trait_reports_one_shared_error_once_and_never_opens_with_a_partial_one(
         monkeypatch):
     _stub_traits(monkeypatch, "error: missing 'taxon'", "error: missing 'taxon'")
