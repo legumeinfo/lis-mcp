@@ -62,7 +62,9 @@ import re
 import urllib.parse
 
 from . import genes as G
+from . import records as shared
 from . import tools_lis
+from .packets import projection
 from .results import count_phrase, fail
 from .tool import Tool
 from .tools_catalog import catalog_stamp, controller
@@ -294,6 +296,43 @@ def _dotplot_url(base, assembly, other, track_id):
                        "session": "spec-" + json.dumps(spec, separators=(",", ":"))})
 
 
+@projection
+def _project_browser(rec, args, view, mark, sel, genes, instance, assembly, tracks, links,
+                     total, why="", compare=None, source=None):
+    """jbrowse_link: one record per link. `links` are (url, contig, lo, hi, marked genes);
+    `why` says what no link means."""
+    rec.mode = view
+    asked = dict(tracks=args.get("tracks"), mark=mark if view == "linear" else None,
+                 compare=args.get("compare"), instance=args.get("instance"), view=view)
+    if sel is not None:
+        G.record_selection(rec, sel, args["genes"], **asked)
+    else:
+        rec.query(view, route="region", region=args["region"], **asked)
+    src = shared.catalog(rec)
+    for url, contig, lo, hi, marked in links:
+        rec.add("browser", src, view=view, url=url, assembly=assembly, compare=compare,
+                tracks=[t for t in tracks if t], features=[g.id for g in marked],
+                region={"contig": contig, "start": lo, "end": hi,
+                        "convention": "one_based_closed"} if contig else None,
+                mark=mark if marked else None, instance=instance,
+                availability="verified" if instance else "predicted")
+    if links and not instance:
+        rec.note("browser.predicted", "assembly and track names are predicted from file names, "
+                 "not read from the instance: it may not serve them.")
+    if source:
+        rec.note("track.source", f"the alignment is from {source}.", "info")
+    marked = sum(len(link[4]) for link in links)
+    if genes and links and total == len(links) and marked < len(genes) and view == "linear":
+        rec.note("marks.capped", f"{marked} of {len(genes)} genes are marked: a URL's length "
+                 "limit cut the rest.")
+    if why:
+        rec.note("browser.not_served", why)
+    if sel is not None:
+        G.page_selection(rec, sel, "view", total)
+    else:
+        rec.page("view", total)
+
+
 # --- the tool -------------------------------------------------------------------------
 def _jbrowse_link(args):  # noqa: C901 - one branch per input form and view
     ctl = controller()
@@ -312,12 +351,13 @@ def _jbrowse_link(args):  # noqa: C901 - one branch per input form and view
     if bool(args.get("genes")) == bool(args.get("region")):
         return fail("pass exactly one of 'genes' (a selector) or 'region'.")
 
-    lines, genes, records = [], [], []
+    lines, genes, records, sel = [], [], [], None
     if args.get("genes"):
         sel = G.resolve(args["genes"])
         if sel.error:
             return fail(sel.error)
         if not sel.genes:
+            _project_browser(args, view, mark, sel, [], None, "", [], [], 0)
             return sel.summary()
         genes, records = sel.genes, [sel.record]
         assembly = _assembly_of(sel.record)
@@ -351,6 +391,7 @@ def _jbrowse_link(args):  # noqa: C901 - one branch per input form and view
     else:
         instance, reason = _choose_instance(ctl, instances, assembly, user_tracks, explicit)
         if instance is None:
+            _project_browser(args, view, mark, sel, genes, None, assembly, [], [], 0, reason)
             return "\n".join(lines + [reason, catalog_stamp(ctl)])
         base = instances[instance].get("url") or JBROWSE_URL
         fetched = instances[instance].get("fetched_at", "")
@@ -369,9 +410,11 @@ def _jbrowse_link(args):  # noqa: C901 - one branch per input form and view
             where = f"on {instance}" if instance else "in the catalog's genome alignments"
             return fail(f"no synteny track between {assembly} and {other} {where}. "
                         f"{catalog_stamp(ctl)}")
+        url = _dotplot_url(base, assembly, other, track_id)
+        _project_browser(args, view, mark, sel, genes, instance, assembly, [track_id],
+                         [(url, None, 0, 0, [])], 1, compare=other, source=source)
         return "\n".join(lines + [f"dotplot of {assembly} against {other}, track {track_id} "
-                                  f"(from {source}):", _dotplot_url(base, assembly, other,
-                                                                    track_id),
+                                  f"(from {source}):", url,
                                   provenance, catalog_stamp(ctl)])
 
     track_ids, session_tracks = list(user_tracks), []
@@ -393,14 +436,16 @@ def _jbrowse_link(args):  # noqa: C901 - one branch per input form and view
                 session_tracks.append(session_track)
             if note:
                 lines.append(note)
-    links = []
+    links, views, total = [], [], 1
     if genes:
         clusters = _clusters(genes)
+        total = len(clusters)
         for cluster in clusters[:MAX_LINKS]:
             lo = min(g.start for g in cluster) - PAD_BP
             hi = max(g.end for g in cluster) + PAD_BP
             url, used = _linear_link(base, assembly, cluster[0].contig, lo, hi, track_ids,
                                      session_tracks, cluster, mark)
+            views.append((url, cluster[0].contig, max(1, lo), hi, cluster[:used]))
             note = (f" (marks {used} of {len(cluster)} genes; the URL limit cut the rest)"
                     if used < len(cluster) else "")
             links.append(f"{cluster[0].contig}:{max(1, lo)}-{hi} — "
@@ -414,9 +459,11 @@ def _jbrowse_link(args):  # noqa: C901 - one branch per input form and view
         url, _used = _linear_link(base, assembly, contig, lo, hi, track_ids, session_tracks,
                                   [], mark)
         links.append(f"{contig}:{lo}-{hi}\n  {url}")
+        views.append((url, contig, max(1, lo), hi, []))
     lines.append(f"JBrowse 2 ({instance or 'configured instance'}: {base}), assembly "
                  f"{assembly}, tracks: {', '.join(track_ids) or '(instance default)'}")
     lines += links
+    _project_browser(args, view, mark, sel, genes, instance, assembly, track_ids, views, total)
     lines += [provenance, catalog_stamp(ctl)]
     return "\n".join(lines)
 
@@ -522,6 +569,24 @@ def _gcv_url(base, source, gene_ids, neighbors, figure=False):
     return url + ("?" + "&".join(query) if query else "")
 
 
+@projection
+def _project_context(rec, args, sel, source, neighbors, figure, url="", family=None, held=(),
+                     holds=False, why=""):
+    """gcv_link: the view, if one was built. `why` says what no view means, or why the
+    source's hold on the annotation was not checked."""
+    rec.mode = "figure" if figure else "context"
+    G.record_selection(rec, sel, args["genes"], source=args.get("source")
+                       or args.get("instance"), neighbors=neighbors, figure=figure)
+    if url:
+        rec.add("context_view", shared.catalog(rec), url=url, source=source,
+                genes=[g.id for g in sel.genes], neighbors=neighbors, figure=figure,
+                family_base=family, also_held_by=list(held),
+                availability="verified" if holds else "unknown")
+    if why:
+        rec.note("context.not_checked" if url else "context.not_held", why)
+    G.page_selection(rec, sel, "view", int(bool(url)))
+
+
 def _gcv_link(args):
     ctl = controller()
     if not args.get("genes"):
@@ -543,6 +608,7 @@ def _gcv_link(args):
     if sel.error:
         return fail(sel.error)
     if not sel.genes:
+        _project_context(args, sel, None, neighbors, figure)
         return sel.summary()
     record = sel.record
     capped = len(sel.genes) > MAX_GCV_GENES
@@ -554,7 +620,7 @@ def _gcv_link(args):
                      "selection line names the offset for the rest.")
 
     sources, legacy = _gcv_sources(ctl)
-    others = []
+    others, held, holds = [], [], False
     if sources is None:
         source = explicit or GCV_SOURCE
         family = None
@@ -564,7 +630,10 @@ def _gcv_link(args):
     else:
         source, holding, reason = _choose_gcv(sources, record, explicit, legacy)
         if source is None:
+            _project_context(args, sel, None, neighbors, figure, why=reason)
             return "\n".join(lines + [reason, catalog_stamp(ctl)])
+        holds = source in holding
+        held = sorted(holding - {source}, key=lambda sid: _source_rank(sources, sid))
         family = (sources.get(source) or {}).get("family_base")
         fetched = (sources.get(source) or {}).get("fetched_at", "")
         base, name = _gcv_viewer(sources.get(source), legacy)
@@ -581,14 +650,15 @@ def _gcv_link(args):
                           f"catalog records it only in {', '.join(sorted(holding)) or 'no source'}, "
                           f"and {LEGACY_NOTE}.")
         others = [f"{sid} ({(sources.get(sid) or {}).get('family_base') or 'family base not recorded'})"
-                  for sid in sorted(holding - {source},
-                                    key=lambda sid: _source_rank(sources, sid))]
+                  for sid in held]
     if not _TRACK_ID_RE.match(str(source)):
         return fail(f"the catalog gives GCV source {source!r}, which is not a plain "
                     "identifier; this is a catalog defect.")
 
     gene_ids = [g.id for g in sel.genes]
     url = _gcv_url(base, source, gene_ids, neighbors, figure)
+    _project_context(args, sel, source, neighbors, figure, url, family, held, holds,
+                     "" if holds else provenance)
     lines.append(f"GCV ({base}), source {source}"
                  + (f" ({name})" if name and name != source else "")
                  + (f", family base {family}" if family else "")

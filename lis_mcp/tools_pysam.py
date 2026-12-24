@@ -53,11 +53,16 @@ import threading
 import time
 import urllib.parse
 
-from . import egress_proxy, toolsets
+from . import egress_proxy, htslib_text, packets, records, toolsets
 from .net import BlockedURLError, _validate_url
+from .packets import projection
 from .results import MAX_CHARS, _cap, count_phrase
 from .tool import Tool
 from .workspace import _sandbox_path
+
+ROW_CHARS = 300                 # of each indexed line a reply shows
+ROW_CHARS_KEPT = 8000           # and a structured result keeps
+HASH_BYTES = 256 << 20          # a larger output file is reported without a digest
 
 MAX_RECORDS = int(os.environ.get("LIS_MCP_PYSAM_MAX_RECORDS", "200"))
 MAX_SEQ = int(os.environ.get("LIS_MCP_PYSAM_MAX_SEQ", "100000"))
@@ -618,6 +623,9 @@ def _bcftools_list_samples(argv):
     if res.get("error"):
         return _worker_error(res, "bcftools query -l", rest[0], tool="bcftools")
     samples = res["samples"]
+    listing = "".join(f"{s}\n" for s in samples)
+    _project_command("bcftools", "query", argv, listing, len(listing.encode()),
+                     names=("sample",))
     if not samples:
         return "(no samples declared in this VCF/BCF header)"
     return _cap(f"{len(samples)} sample(s):\n" + "\n".join(samples))
@@ -848,6 +856,116 @@ def _worker_error(res: dict, what: str, target: str, *, tool: str = "", out_path
     return f"error: the {tool or what} worker failed ({msg})"
 
 
+# --- what a call left on disk ---------------------------------------------------------
+def _beside(argv) -> dict:
+    """{path: (mtime, size)} of the workspace files that share a name with a local path in
+    `argv`: the outputs a command can make are the file named, an index beside it, or files
+    that start with a prefix it was given."""
+    found = {}
+    for tok in argv:
+        value = tok.partition("=")[2] or tok
+        if not os.path.isabs(value):
+            continue
+        folder, stem = os.path.split(value)
+        stem = stem.split(".")[0]
+        try:
+            for entry in os.scandir(folder):
+                if stem and entry.name.startswith(stem) and entry.is_file(follow_symlinks=False):
+                    info = entry.stat(follow_symlinks=False)
+                    found[entry.path] = (info.st_mtime_ns, info.st_size, info.st_ino)
+        except OSError:
+            continue
+    return found
+
+
+def _artifact(path) -> dict:
+    """The receipt of one written file: its name in the workspace, size and digest."""
+    size, digest = os.path.getsize(path), None
+    if size <= HASH_BYTES:
+        with open(path, "rb") as fh:
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()
+    index = path.endswith((".tbi", ".csi", ".bai", ".crai", ".fai", ".gzi"))
+    return {"id": packets.file_ref(path), "media_type": "application/octet-stream",
+            "role": "index" if index else "output", "bytes": size, "sha256": digest}
+
+
+@projection
+def _record_effect(rec, before, argv, state="committed"):
+    """The files a write made or changed. `state` is what it means that there are some."""
+    after = _beside(argv)
+    changed = sorted(p for p in after if after[p] != before.get(p))
+    if changed:
+        rec.effect = {"state": state, "artifacts": [_artifact(p) for p in changed],
+                      "external_id": None}
+
+
+# --- the structured result --------------------------------------------------------------
+def _file_source(rec, target, error=""):
+    """A file read, as a source: the Data Store's by its path there, another host's by its
+    host, a workspace file by its name."""
+    from .tools_browser import DATA_HOST
+    if target.startswith(DATA_HOST):
+        return records.stored(rec, target, error)
+    return rec.source("Remote file" if _is_url(target) else "Workspace file",
+                      packets.file_ref(target), state="failed" if error else "answered",
+                      reason=error)
+
+
+_REGION_RE = re.compile(r"^[^\s:/]+:\d[\d,]*(?:-\d[\d,]*)?$")
+
+
+def _command_query(rec, module_name, sub, argv, fmt=None, write=False):
+    """The question a dispatched call asked: its subcommand, files and regions. The other
+    arguments are not repeated."""
+    files = [t for t in argv if not t.startswith("-") and (_is_url(t) or os.path.isabs(t))]
+    rec.query("write" if write else "read", route=f"{module_name} {sub}", subcommand=sub,
+              format=fmt, file_ref=[packets.file_ref(t) for t in files],
+              region=[t for t in argv if _REGION_RE.match(t)], sort="program_order")
+    return [_file_source(rec, t) for t in files]
+
+
+@projection
+def _project_failed_command(rec, module_name, sub, argv, write):
+    _command_query(rec, module_name, sub, argv, write=write)
+    rec.sources = []            # which file it was that failed is in the message, if known
+
+
+@projection
+def _project_command(rec, module_name, sub, argv, out, size, *, write=False, written=None,
+                     names=()):
+    """samtools and bcftools: one `command` row on the call itself, then what it printed as
+    rows of its own format. `written` is the bytes saved to the file the call named."""
+    from pysam import version as versions
+    truncated = size > len(out.encode())
+    if written is not None:
+        fmt, disposition, rows = "file", "file", []
+    elif names:
+        rows = htslib_text._table(sub, out.splitlines(), names)
+        fmt, disposition = "tsv", "rows" if rows else "empty"
+    else:
+        fmt, disposition, rows = htslib_text.command(module_name, sub, argv, out, truncated)
+    if write and not rows and rec.effect["state"] == "committed":
+        disposition = "file"
+    src = _command_query(rec, module_name, sub, argv, fmt, write)
+    version = versions.__samtools_version__ if module_name == "samtools" else \
+        versions.__bcftools_version__
+    src.append(rec.source(module_name, release=version, required=False))
+    rec.add("command", src, subcommand=sub, version=version, format=fmt, exit_code=0,
+            stdout_bytes=size if written is None else 0, truncated=truncated,
+            disposition=disposition)
+    for kind, fields in rows:
+        rec.add(kind, src, **fields)
+    if write and rec.effect["state"] == "none" and not rows:
+        rec.effect = {"state": "unknown", "artifacts": [], "external_id": None}
+        rec.partial = True
+        rec.note("effect.unknown", "the command ended without an error and printed nothing, "
+                 "and no file it names changed: check the workspace before relying on it.")
+    if truncated:
+        rec.note("output.truncated", f"the program printed {size:,} bytes, more than one "
+                 "result holds: the rows here are the first of them. Narrow the region.")
+    rec.page("row", None if truncated else len(rows) + 1, end="capped" if truncated else None)
+
+
 def _dispatch(module_name: str, readset, allow_write: bool, args) -> str:
     pysam, err = _pysam()
     if err:
@@ -901,19 +1019,26 @@ def _dispatch(module_name: str, readset, allow_write: bool, args) -> str:
         if oerr:
             return oerr
     limit = MAX_FILE_BYTES if is_write else READ_FILE_BYTES
+    named = guarded + ([out_path] if out_path else [])
+    before = _beside(named) if is_write and packets.active() else {}
     res = _run_worker({"op": "dispatch", "module": module_name, "sub": sub,
                        "argv": guarded, "out_path": out_path,
                        "head_bytes": MAX_CHARS * 4}, limit)
+    if is_write:
+        _record_effect(before, named, "partial" if res.get("error") else "committed")
     if res.get("error"):
+        _project_failed_command(module_name, sub, guarded, is_write)
         return _worker_error(res, f"{module_name} {argv[0]}", " ".join(argv),
                              tool=module_name, out_path=out_path, limit=limit,
                              is_write=is_write)
+    out = res.get("stdout") or ""
+    _project_command(module_name, sub, guarded, out, res.get("bytes") or 0, write=is_write,
+                     written=res.get("written") if out_path is not None else None)
     if out_path is not None:
         name = os.path.basename(out_path)
         if not res.get("written"):
             return f"({module_name} {argv[0]}: produced no output; wrote empty {name})"
         return f"wrote {res['written']:,} bytes ({res['lines']:,} lines) to {name}"
-    out = res.get("stdout") or ""
     if not out.strip():
         return (f"({module_name} {argv[0]}: completed with no stdout"
                 + ("; output written" if is_write else "") + ")")
@@ -948,13 +1073,71 @@ def _read_region(args) -> str:
     return _read_tabix(target, region, args.get("max_records"))
 
 
+@projection
+def _project_names(rec, target, kind, names, total):
+    """read_region without a region: the sequences or contigs an index lists. `names` are
+    (name, length or None)."""
+    rec.query("names", file_ref=packets.file_ref(target), sort="file_order")
+    src = _file_source(rec, target)
+    for name, length in names:
+        rec.add("indexed_name", src, format=kind, name=name, length=length)
+    rec.page("name", total)
+
+
+@projection
+def _project_slice(rec, target, region, contig, res):
+    """read_region on a FASTA: the sequence of one region, and where it lies."""
+    rec.query("fasta", file_ref=packets.file_ref(target), region=region)
+    src, seq, length = _file_source(rec, target), res["seq"], res.get("ref_len")
+    start = res["start"]
+    end = start + len(seq) if seq else max(res["end"], start + 1)
+    rec.add("reference_slice", src, locator=f"{contig}:{start + 1}-{end}", reference=contig,
+            region={"contig": contig, "start": start + 1, "end": end,
+                    "convention": "one_based_closed"},
+            sequence=seq, length=len(seq), reference_length=length)
+    if res["truncated"] or (length and not start and ":" not in region and end < length):
+        rec.note("sequence.truncated", f"the sequence stops at this server's {MAX_SEQ:,}-base "
+                 "limit for one read: ask for the next region.")
+    elif seq and res["end"] - start > len(seq):
+        rec.note("region.past_end", "the region runs past the end of the sequence.")
+    if not seq:
+        rec.note("region.empty", "the region holds no sequence: it lies outside the contig.")
+    rec.page("slice", 1)
+
+
+@projection
+def _project_rows(rec, target, region, rows, more, contig, start, end):
+    """read_region on a tabix file: its lines in the region, by its format's columns."""
+    name = packets.file_ref(target)
+    rec.query("indexed", file_ref=name, region=region, sort="file_order")
+    src, kind = _file_source(rec, target), htslib_text.format_of(name)
+    for ordinal, raw in enumerate(rows):
+        cut = len(raw) >= ROW_CHARS_KEPT
+        where, fields = htslib_text.line(kind, raw)
+        rec.add("indexed_row", src, locator=f"{contig}:{(start or 0) + 1} line {ordinal + 1}",
+                format=kind, region=where, ordinal=ordinal, truncated=cut, fields=fields)
+        if cut:
+            rec.note("row.truncated", f"a line longer than {ROW_CHARS_KEPT:,} characters is "
+                     "cut there.")
+    rec.page("row", None if more else len(rows), end="capped" if more else None)
+
+
+@projection
+def _project_unread(rec, target, region, res):
+    rec.query("fasta" if _is_fasta(target) and region else "indexed" if region else "names",
+              file_ref=packets.file_ref(target), region=region)
+    _file_source(rec, target, res.get("message") or res["error"])
+
+
 def _read_fasta(target, region) -> str:
     name = os.path.basename(urllib.parse.urlsplit(target).path)
     if not region:
         res = _run_worker({"op": "names", "path": target, "limit": MAX_RECORDS},
                           READ_FILE_BYTES)
         if res.get("error"):
+            _project_unread(target, region, res)
             return _worker_error(res, "read_region", target)
+        _project_names(target, "fasta", res["names"], res["total"])
         names, total = res["names"], res["total"]
         listed = ", ".join(f"{n} ({length:,} bp)" for n, length in names)
         return _cap(f"FASTA {name}: {count_phrase(len(names), total, 'sequence(s)')}: "
@@ -966,7 +1149,9 @@ def _read_fasta(target, region) -> str:
     res = _run_worker({"op": "fasta", "path": target, "contig": contig, "start": start,
                        "end": end, "max_seq": MAX_SEQ}, READ_FILE_BYTES)
     if res.get("error"):
+        _project_unread(target, region, res)
         return _worker_error(res, "read_region", target)
+    _project_slice(target, region, contig, res)
     seq, start, end, span = res["seq"], res["start"], res["end"], res["span"]
     head = (f">{contig}:{start + 1}-{end} ({len(seq):,} bp"
             + (f" of {span:,}; truncated to {MAX_SEQ:,}" if res["truncated"] else "") + ")\n")
@@ -979,8 +1164,11 @@ def _read_tabix(target, region, max_records) -> str:
     if not region:
         res = _run_worker({"op": "tabix", "path": target, "contig": None}, READ_FILE_BYTES)
         if res.get("error"):
+            _project_unread(target, region, res)
             return _worker_error(res, "read_region", target)
         contigs = res["contigs"]
+        _project_names(target, htslib_text.format_of(packets.file_ref(target)),
+                       [(c, None) for c in contigs[:MAX_RECORDS]], len(contigs))
         shown = ", ".join(contigs[:MAX_RECORDS]) + (
             f" … (+{len(contigs) - MAX_RECORDS})" if len(contigs) > MAX_RECORDS else "")
         return _cap(f"tabix {name}: {len(contigs)} contig(s): "
@@ -990,10 +1178,12 @@ def _read_tabix(target, region, max_records) -> str:
         return rerr
     limit = max(1, min(int(max_records or MAX_RECORDS), MAX_RECORDS))
     res = _run_worker({"op": "tabix", "path": target, "contig": contig, "start": start,
-                       "end": end, "limit": limit}, READ_FILE_BYTES)
+                       "end": end, "limit": limit, "width": ROW_CHARS_KEPT}, READ_FILE_BYTES)
     if res.get("error"):
+        _project_unread(target, region, res)
         return _worker_error(res, "read_region", target)
-    rows = ["  " + line for line in res["rows"]]
+    _project_rows(target, region, res["rows"], res["more"], contig, start, end)
+    rows = ["  " + line[:ROW_CHARS] for line in res["rows"]]
     span = contig if start is None else f"{contig}:{start + 1}-{end}"
     if not rows:
         return f"No records in {span} of {name}."
@@ -1004,6 +1194,21 @@ def _read_tabix(target, region, max_records) -> str:
 
 
 # --- write helper: build a bgzip+tabix index -----------------------------------------
+@projection
+def _project_index(rec, target, preset, data_path=None, index_path=None):
+    """tabix_index: the compressed copy and the index it wrote, or its question alone when
+    it failed."""
+    rec.query("index", file_ref=packets.file_ref(target), preset=preset)
+    if data_path is None:
+        return
+    data, index = _artifact(data_path), _artifact(index_path)
+    data["role"], index["role"] = "compressed copy", "index"
+    rec.effect = {"state": "committed", "artifacts": [data, index], "external_id": None}
+    rec.add("index", _file_source(rec, target), preset=preset, data_id=data["id"],
+            index_id=index["id"])
+    rec.page("index", 1)
+
+
 def _tabix_index(args, allow_write: bool = False) -> str:
     # bgzips the file to <file>.gz and writes <file>.gz.tbi beside it, replacing any
     # existing pair (force=True): a write, so it refuses unless the server allows writes.
@@ -1025,12 +1230,16 @@ def _tabix_index(args, allow_write: bool = False) -> str:
     if preset not in ("gff", "bed", "vcf", "sam", "psltbl"):
         return ("error: 'preset' must be one of gff | bed | vcf | sam | psltbl "
                 "(the tabix column layout for this file type).")
+    before = _beside([target]) if packets.active() else {}
     try:
         with _INDEX_LOCK:
             out_path = pysam.tabix_index(target, preset=preset, force=True, keep_original=True)
     except Exception as e:  # noqa: BLE001
+        _project_index(target, preset)
+        _record_effect(before, [target], "partial")
         return _open_err(e, target)
     idx = out_path + (".tbi")
+    _project_index(target, preset, out_path, idx)
     return (f"indexed {os.path.basename(target)} (preset={preset}) -> "
             f"{os.path.basename(out_path)} (+ {os.path.basename(idx)})")
 

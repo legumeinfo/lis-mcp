@@ -26,7 +26,9 @@ import hashlib
 import os
 
 from . import genes as G
-from .results import _cap, count_phrase, fail
+from . import records as shared
+from .packets import projection
+from .results import ToolOutput, _cap, count_phrase, fail
 from .tool import Tool
 from .tools_catalog import controller
 from .workspace import _sandbox_path
@@ -112,6 +114,15 @@ def _wrap(seq: str) -> str:
     return "\n".join(seq[i:i + 70] for i in range(0, len(seq), 70)) or ""
 
 
+class _Problem(str):
+    """Why a gene or model has no sequence: "<label>: <reason>" in a reply. `unread` when a
+    source did not answer, so the gap is unknown rather than a fact about the gene."""
+    def __new__(cls, label, reason, gene, unread=False):
+        self = super().__new__(cls, f"{label}: {reason}")
+        self.label, self.reason, self.gene, self.unread = label, reason, gene, unread
+        return self
+
+
 class _Plan:
     """What to fetch for one record, and how to report it."""
 
@@ -167,8 +178,8 @@ def _plan_genomic(sel, args, phase1, genome_file):  # noqa: C901 - one branch pe
     plans, problems = [], []
     for gene, (gff, picked, ref_len) in zip(sel.genes, phase1):
         if "error" in gff:
-            problems.append(f"{gene.id}: could not read its GFF3 rows "
-                            f"({gff.get('message') or gff['error']})")
+            problems.append(_Problem(gene.id, "could not read its GFF3 rows "
+                                     f"({gff.get('message') or gff['error']})", gene, True))
             continue
         feats = _parse_gff(gff["rows"])
         row = next((f for f in feats if f["type"] == "gene"
@@ -199,7 +210,7 @@ def _plan_genomic(sel, args, phase1, genome_file):  # noqa: C901 - one branch pe
                 lo, hi, notes = _flank(gene_span, gene, feats, args, ref_len, cds)
                 plan.notes += notes
                 if lo is None:
-                    problems.append(f"{label}: {notes[0]}")
+                    problems.append(_Problem(label, notes[0], gene))
                     continue
                 pieces = [(lo, hi)] if hi >= lo else []
             else:
@@ -212,9 +223,8 @@ def _plan_genomic(sel, args, phase1, genome_file):  # noqa: C901 - one branch pe
                                       "in the GFF3")
             if not pieces:
                 # Nothing to fetch is a fact about this gene, not an empty sequence.
-                problems.append(f"{label}: " + (" ".join(plan.notes)
-                                                 or "the flank is empty (an overlapping "
-                                                    "gene)"))
+                problems.append(_Problem(label, " ".join(plan.notes) or
+                                         "the flank is empty (an overlapping gene)", gene))
                 continue
             for lo, hi in pieces:
                 plan.items.append({"kind": "fasta", "path": genome_file, "name": gene.contig,
@@ -253,6 +263,7 @@ async def _extract(args, allow_write: bool):
         return fail(sel.error)
     offset = int((args.get("genes") or {}).get("offset") or 0)
     if not sel.genes:
+        _project_sequences("inline", args, opts, sel, [], [])
         return sel.summary(offset)
     record = sel.record
     plans, problems = await asyncio.to_thread(_plan_all, sel, opts)
@@ -265,6 +276,7 @@ async def _extract(args, allow_write: bool):
                else "") + f" isoforms={isoforms} from {record['id']}",
             sel.summary(offset)]
     if args.get("dry_run"):
+        _project_sequences("dry_run", args, opts, sel, [("", None, p) for p in plans], problems)
         lines = head + [f"dry run: {len(plans)} record(s), {total:,} bp; nothing fetched."]
         lines += [f"  {p.label}\t{p.bases:,} bp\t{p.loc or '(by name)'}\t{' '.join(p.notes)}"
                   for p in plans]
@@ -293,7 +305,7 @@ async def _extract(args, allow_write: bool):
             if got.get("end", 0) - got.get("start", 0) >= MAX_SEQ:
                 plan.notes.append(f"truncated_to={MAX_SEQ}")
         if failed:
-            problems.append(f"{plan.label}: {failed}")
+            problems.append(_Problem(plan.label, failed, plan.gene, True))
             continue
         seq = "".join(_revcomp(s) for s in parts) if plan.revcomp else "".join(parts)
         if feature == "cds":
@@ -317,9 +329,14 @@ async def _extract(args, allow_write: bool):
     fasta = "\n".join(f"{h}\n{_wrap(s)}" for h, s, _p in records)
     text = "\n".join(summary) + "\n\n" + fasta
     if len(text) <= INLINE_CHARS:
+        _project_sequences("inline", args, opts, sel, records, problems)
         return text
     if allow_write:
-        return await asyncio.to_thread(_write_files, summary, fasta, records, feature)
+        written = []
+        out = await asyncio.to_thread(_write_files, summary, fasta, records, feature, written)
+        _project_sequences("files", args, opts, sel, records, problems, written=written,
+                           complete=not isinstance(out, ToolOutput))
+        return out
     shown, used = [], len("\n".join(summary)) + 200
     for h, s, _p in records:
         block = f"{h}\n{_wrap(s)}"
@@ -327,11 +344,79 @@ async def _extract(args, allow_write: bool):
             break
         shown.append(block)
         used += len(block) + 1
+    _project_sequences("inline", args, opts, sel, records[:len(shown)], problems,
+                       left_out=len(records) - len(shown))
     return ("\n".join(summary)
             + f"\n{count_phrase(len(shown), len(records), 'record(s)')} inline — the rest "
               "exceed this reply's size. This server does not write files, so it cannot "
               "save them to one: narrow the selection, or page it with the selector's "
               "'offset'.\n\n" + "\n".join(shown))
+
+
+_NUCLEIC = {"gene", "upstream", "downstream", "utr5", "utr3"}
+
+
+@projection
+def _project_sequences(rec, mode, args, opts, sel, records, problems, left_out=0, written=(),
+                       complete=True):
+    """extract_features: a `feature_sequence` per sequence, with the genomic pieces it was
+    cut from, and one per gene or model that has none, with the reason. `records` are
+    (header, sequence, plan); `written` the files, as effect artifacts."""
+    feature = opts["feature"]
+    flanked = feature in ("upstream", "downstream")
+    rec.mode = mode
+    if written or not complete:
+        rec.effect = {"state": "committed" if complete else "partial" if written else "unknown",
+                      "artifacts": list(written), "external_id": None}
+    refs = G.record_selection(
+        rec, sel, args["genes"], feature=feature, isoforms=opts["isoforms"],
+        flank=opts["flank"] if flanked else None, anchor=opts["anchor"] if flanked else None,
+        stop_at_neighbor=opts["stop_at_neighbor"] if flanked else None)
+    selected = refs[G._bed_name(sel.record)]
+    protein = feature == "protein"
+
+    def add(gene, model, src, **fields):
+        rec.add("feature_sequence", src, **shared.gene_in(sel.record, gene.id), feature=feature,
+                alphabet="protein" if protein else "DNA", unit="aa" if protein else "nt",
+                model=model if model != gene.id else None,
+                anchor=opts["anchor"] if flanked else None, **fields)
+
+    for _header, seq, plan in records:
+        source = shared.stored(rec, plan.items[0]["path"])
+        segments = [{"assembly": shared.assembly_of(sel.record), "contig": item["name"],
+                     "start": item["start"] + 1, "end": item["end"],
+                     "strand": plan.gene.strand if plan.gene.strand in "+-" else "unknown",
+                     "convention": "one_based_closed", "source_refs": [source]}
+                    for item in plan.items] if feature in _NUCLEIC else []
+        empty = seq == ""
+        inline = mode == "inline"
+        gaps = {} if inline else {"sequence": "not_requested"}
+        if not segments:
+            gaps["segments"] = "not_available"
+        add(plan.gene, plan.label, [selected, source], segments=segments,
+            length=plan.bases if seq is None else len(seq),
+            sequence=seq if inline else None, notes=list(plan.notes),
+            clipped=any(n.startswith(("clipped_", "stopped_", "truncated_"))
+                        for n in plan.notes),
+            source_collections=[x for x in plan.src_label.split("+") if x],
+            failure="the published sequence is empty" if empty else None,
+            artifact_id=written[0]["id"] if written and not empty else None, gaps=gaps)
+    for problem in problems:
+        add(problem.gene, problem.label, [selected], segments=[], length=0, notes=[],
+            source_collections=[], failure=problem.reason, gaps={
+                k: "failed" if problem.unread else "not_available"
+                for k in ("sequence", "clipped", "segments", "source_collections")})
+        rec.partial = rec.partial or problem.unread
+    if problems:
+        unread = sum(p.unread for p in problems)
+        rec.note("sequence.missing", f"{len(problems)} of the genes or models asked for have "
+                 "no sequence here" + (f"; for {unread} a file could not be read, so that is "
+                                       "unknown" if unread else "") + ".",
+                 retryable=bool(unread) and mode != "files")
+    if left_out:
+        rec.note("sequence.left_out", f"{left_out} sequence(s) did not fit one result: narrow "
+                 "the selection, or page it with the selector's offset.")
+    G.page_selection(rec, sel, "sequence", len(records) + len(problems) + left_out)
 
 
 def _plan_all(sel, opts):
@@ -371,11 +456,12 @@ def _plan_all(sel, opts):
             plans = []
             for gene, pick in zip(sel.genes, picks):
                 if pick.get("error"):
-                    problems.append(f"{gene.id}: could not read {path} "
-                                    f"({pick.get('message') or pick['error']})")
+                    problems.append(_Problem(gene.id, f"could not read {path} "
+                                             f"({pick.get('message') or pick['error']})", gene,
+                                             True))
                     continue
                 if not pick.get("name"):
-                    problems.append(f"{gene.id}: no model of it is in {path}")
+                    problems.append(_Problem(gene.id, f"no model of it is in {path}", gene))
                     continue
                 plan = _Plan(pick["name"], gene)
                 plan.items.append({"kind": "fasta", "path": url, "name": pick["name"],
@@ -391,7 +477,8 @@ def _plan_all(sel, opts):
                     plan.bases = min(pick["length"], MAX_SEQ)
                     kept.append(plan)
                 else:
-                    problems.append(f"{plan.label}: not in {path}")
+                    problems.append(_Problem(plan.label, f"not in {path}", plan.gene,
+                                             bool(pick.get("error"))))
             plans = kept
         for plan in plans:
             plan.src_label = record["id"]
@@ -443,7 +530,8 @@ def _plan_all(sel, opts):
     return plans, problems
 
 
-def _write_files(summary, fasta, records, feature):
+def _write_files(summary, fasta, records, feature, written):
+    """Save the FASTA and its BED. `written` gains each file's receipt as it is closed."""
     digest = hashlib.sha256(fasta.encode()).hexdigest()[:10]
     base = f"extract_{feature}_{digest}"
     fa_path, err = _sandbox_path(base + ".fa")
@@ -458,14 +546,23 @@ def _write_files(summary, fasta, records, feature):
     try:
         with open(fa_path, "w", encoding="utf-8") as fh:
             fh.write(fasta + "\n")
+        written.append(_receipt(base + ".fa", "sequences", fasta + "\n"))
         with open(bed_path, "w", encoding="utf-8") as fh:
             fh.write(bed)
+        written.append(_receipt(base + ".bed", "coordinates", bed))
     except OSError as e:
         return fail(f"could not write {base}.fa: {e}")
     return ("\n".join(summary) + f"\nwrote {len(records)} record(s) to {base}.fa and their "
             f"coordinates to {base}.bed (0-based starts) in the workspace.\n"
             f"Index the FASTA with samtools(args=['faidx', '{base}.fa']) for read_region; "
             f"the BED needs tabix_index first.")
+
+
+def _receipt(name, role, text):
+    data = text.encode()
+    return {"id": name, "role": role, "bytes": len(data),
+            "media_type": "text/x-fasta" if role == "sequences" else "text/x-bed",
+            "sha256": hashlib.sha256(data).hexdigest()}
 
 
 def extract_tools(allow_write: bool = False) -> list:

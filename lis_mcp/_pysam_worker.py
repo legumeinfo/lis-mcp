@@ -31,7 +31,8 @@ The request is a JSON object with an `op`:
                head_bytes: how much captured stdout to send back
     fasta      path, contig, start, end, max_seq: a subsequence (read_region)
     names      path, limit: the FASTA's sequence names and lengths, from its .fai
-    tabix      path, contig, start, end, limit: feature lines, or contigs if no contig
+    tabix      path, contig, start, end, limit: feature lines, each cut to `width`
+               characters (300 without it), or contigs if no contig
     samples    path: the sample names in a VCF/BCF header
     batch      items: many small reads in one process, each file opened once — for a
                tool that needs dozens of sequences or feature rows per call:
@@ -82,7 +83,8 @@ def _fasta(req: dict) -> dict:
         return _error(e)
     finally:
         fa.close()
-    return {"seq": seq, "start": start, "end": end, "span": span, "truncated": truncated}
+    return {"seq": seq, "start": start, "end": end, "span": span, "truncated": truncated,
+            "ref_len": clen}
 
 
 def _fasta_names(req: dict) -> dict:
@@ -130,7 +132,7 @@ def _tabix(req: dict) -> dict:
                 if len(rows) >= req["limit"]:
                     more = True
                     break
-                rows.append(line[:300])
+                rows.append(line[:req.get("width") or 300])
         except Exception as e:  # noqa: BLE001
             return _error(e)
         return {"rows": rows, "more": more}
