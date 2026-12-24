@@ -331,7 +331,7 @@ them at startup.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `LIS_MCP_MINE_FETCH_MAX` | `300000` | The most rows fetched from one mine for one query. A reply that reaches the limit says so. |
-| `LIS_MCP_MINE_SEARCH_MAX` | `30000` | The most keyword-search results `mine_search` fetches from one mine, per organism. |
+| `LIS_MCP_MINE_SEARCH_MAX` | `10000` | A `mine_search` with at most this many results in each mine is read whole, and the mines compared. A broader one is read best matches first, 500 at a time, down to this many per mine and organism. |
 | `LIS_MCP_MINE_FETCH_CHUNK`, `LIS_MCP_MINE_FETCH_WORKERS` | `10000`, `6` | Rows per request to a mine, and requests run at once per mine. |
 | `LIS_MCP_MINE_TIME_BUDGET` | `45` | Seconds a call waits for a large fetch before it replies that the fetch is still running. The fetch continues, and the same call collects the result later. |
 | `LIS_MCP_MINE_CACHE_SECONDS` | `21600` (6 hours) | How long a mine's answer is reused. A new catalog also clears it. |

@@ -84,6 +84,13 @@ These changed for text-only clients too, in the same release:
   again, instead of being treated as missing until a restart.
 - A mine's answers are cached for 6 hours (`LIS_MCP_MINE_CACHE_SECONDS`), and no longer
   than the catalog they were read with. Before, they were kept until a restart.
+- `mine_search` lists the best text matches first, in the mine's own relevance order.
+  Before, it sorted by category and identifier. A search with more than 10,000 results in
+  a mine (`LIS_MCP_MINE_SEARCH_MAX`) is no longer fetched whole before the first reply: it
+  gives each mine's total and the best matches, each marked with the mines it matches in,
+  but not how many records the mines share. Its `page.total` is null when two mines answer.
+- A result cut at a fetch limit is cached like any other, so its next page does not fetch
+  it again.
 - `report_data_issue` says that an issue's fate is unknown when GitHub's answer to the
   filing was lost. Before, it said that nothing was filed.
 

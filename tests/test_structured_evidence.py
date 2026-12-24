@@ -144,6 +144,24 @@ def test_every_published_form_of_an_id_names_its_assembly(gene, assembly, annota
     assert M._contig_assembly(f"{assembly}.Chr01") == assembly
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_broad_search_has_no_total_and_says_what_was_not_looked_up(
+        mine, catalog, monkeypatch, fails):
+    monkeypatch.setattr(M, "KEYWORD_FETCH_MAX", 600)
+    shared = [(f"glyma.G{i:05d}", .5) for i in range(900)]
+    TM._ranked_mines(monkeypatch, {"legumemine": [("glyma.ONLY", 1)] + shared,
+                                   "glycinemine": shared}, lookup_fails=fails)
+    M._keyword_search({"query": "seed", "taxon": "Glycine max", "max_results": 3})
+    p = last("mine_search")
+    assert (p["page"]["total"], p["page"]["end"], p["page"]["next_offset"]) == (None, "more", 3)
+    assert [len(r["source_refs"]) for r in p["records"]] == [1, 2, 2]
+    assert p["query"]["sort"] == "relevance_desc"
+    codes = [d["code"] for d in p["diagnostics"]]
+    assert "overlap.not_counted" in codes
+    assert (p["outcome"], "membership.not_checked" in codes) == (
+        ("partial", True) if fails else ("ok", False))
+
+
 # --- markers and traits -------------------------------------------------------------------
 def test_a_marker_has_one_placement_per_assembly(mine, catalog):
     mine["body"] = body(["ss1", "SNP", "glyma.Wm82.gnm2.Gm05", 100, 100],

@@ -64,7 +64,7 @@ the mine, or mines, that hold it.
 
 | Tool | What it does |
 | --- | --- |
-| `mine_search` | Runs a mine's keyword search, as its search box does, with counts by category and organism. |
+| `mine_search` | Runs a mine's keyword search, as its search box does, best text match first, with counts by category and organism. |
 | `mine_gene_description` | Finds genes or gene families whose description contains a phrase, such as a protein name. Descriptions are mostly assigned automatically from similar genes in other species, so a hit is a candidate. |
 | `mine_gene_symbol` | Turns a gene symbol, locus name or synonym into gene IDs. |
 | `mine_gene` | Lists one kind of a gene's records, chosen with `about`: its gene families, its GO and other ontology terms, its proteins (with length and molecular weight), its expression across samples, highest first, or its pangene set (the same gene in the genus's other accessions and annotation versions). |

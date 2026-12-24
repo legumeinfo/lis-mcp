@@ -238,10 +238,11 @@ def _gene_constraints(args, root="Gene"):
 
 
 def _render(title, mine, gene, rows, cols, total, size, note="", capped=False, offset=0,
-            pageable=False, size_max=500, facts=None):
+            pageable=False, size_max=500, facts=None, more=None):
     """Rows as a table. Rows past ROW_BUDGET are dropped whole and counted, and a
     `pageable` tool's reply names the offset that continues the list. `facts` learns how
-    many were shown, so a structured result is the same page."""
+    many were shown, so a structured result is the same page. `more` says whether rows
+    follow these where `total` cannot: the first of a longer, uncounted list."""
     if not rows:
         return (f"{title}: no matches for {gene!r} in {mine}. The query was valid and "
                 "returned zero rows — check the identifier, or widen 'assembly'/"
@@ -258,9 +259,13 @@ def _render(title, mine, gene, rows, cols, total, size, note="", capped=False, o
     cut = len(body) < len(rows)
     if facts is not None:
         facts.shown = len(body)
-    shown = count_phrase(len(body), total, "row(s)", capped=capped or cut, start=offset)
+    shown = count_phrase(len(body), total, "row(s)", start=offset,
+                         capped=(capped or cut) and more is None)
+    if more is not None and total is None and not offset:
+        shown = f"showing the first {shown}"
     end = offset + len(body)
-    if (total is not None and end < total) or (total is None and (capped or cut)):
+    if (cut or more) if more is not None else (
+            end < total if total is not None else capped or cut):
         if pageable:
             shown += f" — continue with offset={end}"
             if not cut and size < size_max:
@@ -665,6 +670,7 @@ class _Fetched:
         self.total = None          # rows the mine has for the query; None if not counted
         self.error = ""            # the mine could not answer at all
         self.incomplete = ""       # some rows could not be fetched (kept rows are valid)
+        self.limited = False       # ... because of the fetch limit: a retry gives the same
         self.respelled = ""        # the gene ID this mine answered under, if not as asked
         self.at = packets.now()    # when it was asked: kept when the answer is cached
 
@@ -682,6 +688,7 @@ class _Facts:
         self.absent = {}           # mine -> (gene IDs it has, error), when it had no rows
         self.suggested = {}        # mine -> (trait names, error)
         self.positions = ({}, "")  # {marker: contigs}, and why some could not be read
+        self.ranked = None         # a broad keyword search: the _Ranked page's place
 
     def page(self):
         """[({view path: value}, mines that hold the row)] of the rows shown. A column a
@@ -692,12 +699,14 @@ class _Facts:
     def paging(self) -> dict:
         """The page's place in the merged result. Rows a mine could not give, or past the
         fetch limit, are missing from it, so its length is then no total."""
+        if self.ranked:
+            return self.ranked.paging(self)
         short = [f for f in self.fetched if f.error or f.incomplete]
         place = {"total": None if short else len(self.items), "offset": self.offset,
                  "end": None, "pageable": True}
         if short:
             place["end"] = ("more" if self.offset + self.shown < len(self.items) else
-                            "capped" if any("fetch limit" in f.incomplete for f in short)
+                            "capped" if any(f.limited for f in short)
                             else "unknown")
         return place
 
@@ -709,7 +718,7 @@ class _Facts:
             if f.incomplete and not f.error:
                 rec.partial = True
                 rec.note("source.incomplete", f"{f.mine}: {f.incomplete}.",
-                         source=refs[f.mine], retryable="fetch limit" not in f.incomplete)
+                         source=refs[f.mine], retryable=not f.limited)
         if self.pending:
             for mine in self.mines:
                 refs[mine] = rec.source(records.MINES, mine, state="pending")
@@ -729,6 +738,12 @@ class _Facts:
         elif self.error and not self.covered:
             rec.refuse("coverage.no_mine", self.error)
         return bool(self.pending or self.error or not any(not f.error for f in self.fetched))
+
+
+def _settled(f) -> bool:
+    """Would asking this mine again give the same rows? A result cut at the fetch limit is
+    as final as a whole one, and is the costliest to fetch again for its next page."""
+    return not f.error and (not f.incomplete or (f.limited and f.total is not None))
 
 
 def _fetch_all(mine, view, constraints, sort, gene=""):
@@ -770,6 +785,7 @@ def _fetch_all(mine, view, constraints, sort, gene=""):
             if len(more) < FETCH_CHUNK:
                 return got
             start += FETCH_CHUNK
+        got.limited = True
         got.incomplete = (f"stopped at the {FETCH_MAX:,}-row fetch limit "
                           "(LIS_MCP_MINE_FETCH_MAX), and the total could not be counted")
         return got
@@ -784,6 +800,7 @@ def _fetch_all(mine, view, constraints, sort, gene=""):
             return got
         got.rows += more
     if total > FETCH_MAX:
+        got.limited = True
         got.incomplete = (f"fetched the first {FETCH_MAX:,} of {total:,} rows, the fetch "
                           "limit (LIS_MCP_MINE_FETCH_MAX)")
     return got
@@ -802,6 +819,19 @@ def _spelling_tokens(genera) -> set:
     return tokens
 
 
+def _row_key(tokens, key_cols=None):
+    """What identifies a row in every mine: its `key_cols` cells (default: all), without
+    the name token a genus mine may drop."""
+    strip = (re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(tokens))) + r")\.")
+             if tokens else None)
+
+    def key(row):
+        cells = row if key_cols is None else [row[i] for i in key_cols if i < len(row)]
+        return tuple(strip.sub("", c) if strip is not None and isinstance(c, str) else c
+                     for c in cells)
+    return key
+
+
 def _merge(fetched, tokens, view, sort, key_cols=None):
     """One list from every mine's rows: rows equal once the dropped name token is
     restored count once, marked with every mine that holds them. Returns [(row, mines)]
@@ -811,13 +841,7 @@ def _merge(fetched, tokens, view, sort, key_cols=None):
     PathQuery every column is part of the answer, so rows that differ anywhere are two
     findings. A keyword-search hit is one object whatever the mine shows beside it: one
     mine names a gene where the other leaves the name blank."""
-    strip = (re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(tokens))) + r")\.")
-             if tokens else None)
-
-    def key(row):
-        cells = row if key_cols is None else [row[i] for i in key_cols if i < len(row)]
-        return tuple(strip.sub("", c) if strip is not None and isinstance(c, str) else c
-                     for c in cells)
+    key = _row_key(tokens, key_cols)
     # A row's key carries its occurrence number within its mine, so rows a mine returns
     # twice (two records alike in every column shown) stay two, and match the other
     # mine's first and second copies, rather than collapsing into one.
@@ -986,8 +1010,7 @@ def _execute(args, title, view, constraints, sort=None, assembly_col=1,
                         if g:
                             genera.add(g)
         items = _merge(ok, _spelling_tokens(genera), view, sort)
-        cacheable = all(not f.error and not f.incomplete for f in fetched)
-        return (fetched, items), cacheable
+        return (fetched, items), all(map(_settled, fetched))
 
     key = ("merged", tuple(mines), _pathquery(view, constraints, sort), gene)
     facts.mines, facts.view = mines, view
@@ -1006,6 +1029,30 @@ def _execute(args, title, view, constraints, sort=None, assembly_col=1,
                   visible=visible)
 
 
+def _all_failed(failed):
+    return failed[0].error if len(failed) == 1 else (
+        "error: every mine failed — " + "; ".join(f"{f.mine}: {f.error}" for f in failed))
+
+
+def _shortfalls(fetched, subject) -> list:
+    """The lines that say which mines failed, answered under another ID or are cut short."""
+    ok = [f for f in fetched if not f.error]
+    failed = [f for f in fetched if f.error]
+    head = []
+    if failed:
+        head.append("PARTIAL RESULTS — " + "; ".join(f"{f.mine} FAILED ({f.error})"
+                                                      for f in failed)
+                    + f". The rows below come only from {', '.join(f.mine for f in ok)}; "
+                    "anything the failed mine holds is unverified, not absent.")
+    for f in ok:
+        if f.respelled:
+            head.append(f"{f.mine} spells {subject} as {f.respelled}; its rows are for that "
+                        "ID.")
+        if f.incomplete:
+            head.append(f"INCOMPLETE — {f.mine}: {f.incomplete}.")
+    return head
+
+
 def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
            on_empty=None, head_extra=(), tail_extra=(), facts=None, visible=None):
     """One page of a merged result: which mines answered, each one's total and the
@@ -1018,23 +1065,11 @@ def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
     ok = [f for f in fetched if not f.error]
     failed = [f for f in fetched if f.error]
     if not ok:
-        return failed[0].error if len(failed) == 1 else (
-            "error: every mine failed — " + "; ".join(f"{f.mine}: {f.error}" for f in failed))
+        return _all_failed(failed)
     labels = [f.mine for f in ok]
     multi = len(fetched) > 1
 
-    head = []
-    if failed:
-        head.append("PARTIAL RESULTS — " + "; ".join(f"{f.mine} FAILED ({f.error})"
-                                                      for f in failed)
-                    + f". The rows below come only from {', '.join(labels)}; anything "
-                    "the failed mine holds is unverified, not absent.")
-    for f in ok:
-        if f.respelled:
-            head.append(f"{f.mine} spells {subject} as {f.respelled}; its rows are for that "
-                        "ID.")
-        if f.incomplete:
-            head.append(f"INCOMPLETE — {f.mine}: {f.incomplete}.")
+    head = _shortfalls(fetched, subject)
     # Mines that agree on every row are said to agree, in one line, with no per-row 'in'
     # column; the detail is kept for results where they differ, which is the signal.
     agree = (len(ok) > 1 and bool(items)
@@ -2455,7 +2490,13 @@ _BRACKET_NOTE = ("A bracketed species in a description ('[Glycine max]') names t
                  "gene's species: that is the organism column.")
 
 
-KEYWORD_FETCH_MAX = int(os.environ.get("LIS_MCP_MINE_SEARCH_MAX", "30000"))
+# A search with at most this many results in each mine is read whole, so the mines can be
+# compared. A broader one (words are ORed, so 'seed protein' matches every soybean gene and
+# protein, 7 million) is read best matches first, SEARCH_STEP from each mine at a time and
+# never deeper than this: at 100 a request, all of it would take hours.
+KEYWORD_FETCH_MAX = int(os.environ.get("LIS_MCP_MINE_SEARCH_MAX", "10000"))
+SEARCH_STEP = 500
+HOLDERS_BATCH = 25           # records one request looks up in a mine, in two spellings each
 
 
 def _search_request(mine, params):
@@ -2489,43 +2530,160 @@ def _search_row(hit):
             hit.get("relevance")]
 
 
-def _search_all(mine, base, organisms):
-    """Every hit of one mine's keyword search, over each organism filter in `organisms`
-    ([None] for none), in pages of SEARCH_PAGE_MAX run in parallel up to
-    KEYWORD_FETCH_MAX per filter. The counts by facet are summed over the filters."""
-    got = _Fetched(mine)
-    got.facets, got.total = {}, 0
-    for organism in organisms:
-        params = dict(base, size=str(SEARCH_PAGE_MAX), start="0")
-        if organism:
-            params["facet_organism.shortName"] = organism
+def _search_page(mine, params, keep):
+    """One page of a search as ((rows, total hits, facets), error), cached if `keep`."""
+    def compute():
         doc, err = _search_request(mine, params)
         if err:
-            got.error = err
-            return got
-        total = int(doc.get("totalHits") or 0)
-        got.total += total
-        for facet, values in (doc.get("facets") or {}).items():
-            bucket = got.facets.setdefault(facet, {})
-            for value, n in (values or {}).items():
-                bucket[value] = bucket.get(value, 0) + int(n)
-        got.rows += [_search_row(h) for h in doc.get("results") or []]
-        limit = min(total, KEYWORD_FETCH_MAX)
-        starts = list(range(SEARCH_PAGE_MAX, limit, SEARCH_PAGE_MAX))
+            return (None, err), False
+        return (([_search_row(h) for h in doc.get("results") or []],
+                 int(doc.get("totalHits") or 0), doc.get("facets") or {}), ""), True
+    if not keep:
+        return compute()[0]
+    return _cached(("search", mine, tuple(sorted(params.items()))), compute)
+
+
+class _Stream:
+    """One mine's results under one organism filter, best match first."""
+    def __init__(self, base, organism):
+        self.params = dict(base, size=str(SEARCH_PAGE_MAX))
+        if organism:
+            self.params["facet_organism.shortName"] = organism
+        self.rows, self.total, self.failed = [], 0, ""
+
+
+def _search_mines(plans, base, depth):
+    """([_Fetched], broad?) for the search in each (mine, organism filters) of `plans`:
+    every result, or when a mine has more than KEYWORD_FETCH_MAX (`broad`), the first
+    `depth` of each stream. The counts by facet are summed over the filters, and are over
+    the whole result either way."""
+    fetched = []
+    for mine, organisms in plans:
+        got = _Fetched(mine)
+        got.facets, got.total = {}, 0
+        got.streams = [_Stream(base, organism) for organism in organisms]
+        got.cols = ["type", "identifier", "name", "organism", "version", "description"]
+        fetched.append(got)
+
+    def pages(wanted, keep):
+        """The [(mine, stream, start)] pages, each mine's FETCH_WORKERS at a time."""
+        def of(got):
+            mine = [(st, start) for f, st, start in wanted if f is got]
+            with ThreadPoolExecutor(max_workers=max(1, FETCH_WORKERS)) as pool:
+                return list(zip(mine, pool.map(lambda w: _search_page(
+                    got.mine, dict(w[0].params, start=str(w[1])), keep), mine)))
+        with ThreadPoolExecutor(max_workers=len(fetched)) as pool:
+            return list(zip(fetched, pool.map(of, fetched)))
+
+    for got, answers in pages([(f, st, 0) for f in fetched for st in f.streams], True):
+        for (stream, _start), (page, err) in answers:
+            if err:
+                got.error = got.error or err
+                continue
+            stream.rows, stream.total, facets = list(page[0]), page[1], page[2]
+            got.total += stream.total
+            for facet, values in facets.items():
+                bucket = got.facets.setdefault(facet, {})
+                for value, n in (values or {}).items():
+                    bucket[value] = bucket.get(value, 0) + int(n)
+    ok = [f for f in fetched if not f.error]
+    broad = any(f.total > KEYWORD_FETCH_MAX for f in ok)
+    for got, answers in pages([(f, st, start) for f in ok for st in f.streams
+                               for start in range(SEARCH_PAGE_MAX,
+                                                  min(st.total, depth) if broad else st.total,
+                                                  SEARCH_PAGE_MAX)], broad):
+        for (stream, start), (page, err) in answers:
+            if err and not stream.failed:
+                stream.failed = f"results from {start:,} on could not be fetched ({err})"
+            if not stream.failed:       # what follows a gap would be out of its place
+                stream.rows += page[0]
+        got.incomplete = next((st.failed for st in got.streams if st.failed), "")
+    for got in fetched:
+        got.rows = [row for st in got.streams for row in st.rows]
+    return fetched, broad
+
+
+def _rank_hits(fetched, tokens, broad):
+    """The mines' hits as one list, best match first: [(row, mines)].
+
+    A mine scores each search against its own index and divides by its best score, so the
+    same record scores a little differently in two mines. A result read whole is sorted by
+    a record's best score, then type and identifier. A broad one is sorted by a record's
+    best place in any mine's list, which reading deeper cannot change, so each page
+    continues the last."""
+    items = _merge([f for f in fetched if not f.error], tokens, ["type", "identifier"], None,
+                   key_cols=(0, 1))
+    key, score, place = _row_key(tokens, (0, 1)), {}, {}
+    streams = [st for f in fetched if not f.error for st in f.streams]
+    for n, stream in enumerate(streams):
+        for i, row in enumerate(stream.rows):
+            k = key(row)
+            score[k] = max(score.get(k, 0), row[9] or 0)
+            place[k] = min(place.get(k, (i, n)), (i, n))
+    # _merge sorted by type and identifier; a stable sort keeps that order among ties.
+    items.sort(key=(lambda it: place[key(it[0])]) if broad else
+               (lambda it: -score[key(it[0])]))
+    return [([*row[:9], score[key(row)]], held) for row, held in items]
+
+
+class _Ranked:
+    """Where a page of a broad search stands in a result that was not read whole."""
+    def __init__(self, items, fetched, depth):
+        ok = [f for f in fetched if not f.error]
+        streams = [st for f in ok for st in f.streams]
+        self.whole = all(len(st.rows) >= st.total for st in streams)
+        self.deeper = depth < KEYWORD_FETCH_MAX and not self.whole
+        # One mine's own total counts each record once. Two mines' records overlap by a
+        # number nobody has counted.
+        self.total = None if len(ok) < len(fetched) else (
+            len(items) if self.whole else ok[0].total if len(ok) == 1 else None)
+
+    def more(self, facts, end):
+        return end < len(facts.items) or self.deeper
+
+    def paging(self, facts):
+        end = facts.offset + facts.shown
+        return {"total": self.total, "offset": facts.offset, "pageable": True,
+                "end": "more" if self.more(facts, end) else
+                       "exhausted" if self.whole and self.total is not None else "capped"}
+
+
+def _find_holders(page, ok, query, category, tokens):
+    """([(row, mines)], {mine: records it could not be asked about}): each row of a page
+    with every mine it matches the search in. A mine's list was read only so far, so a
+    row it does not show is looked up there: the same search, limited to those records."""
+    key = _row_key(tokens, (0, 1))
+    # Inside parentheses an unclosed quote or bracket would change what is searched.
+    askable = query.count('"') % 2 == 0 and query.count("(") == query.count(")")
+    jobs, found, unasked = [], {}, Counter()
+    for f in ok:
+        read = {key(row) for st in f.streams for row in st.rows}
+        complete = all(len(st.rows) >= st.total for st in f.streams)
+        found[f.mine] = read
+        lacking = [] if complete else [row for row, held in page if f.mine not in held]
+        names = [row for row in lacking if askable and row[1]]
+        unasked[f.mine] += len(lacking) - len(names)
+        jobs += [(f.mine, names[i:i + HOLDERS_BATCH])
+                 for i in range(0, len(names), HOLDERS_BATCH)]
+
+    def ask(job):
+        mine, rows = job
+        ids = [i for row in rows for i in [row[1], *(_other_spellings(row[1]) if tokens
+                                                     else ())]]
+        quoted = " OR ".join('"' + re.sub(r'(["\\])', r"\\\1", i) + '"' for i in ids)
+        params = {"q": f"({query}) AND ({quoted})", "size": str(SEARCH_PAGE_MAX), "start": "0"}
+        if category:
+            params["facet_Category"] = category
+        return _search_page(mine, params, True)
+    if jobs:
         with ThreadPoolExecutor(max_workers=max(1, FETCH_WORKERS)) as pool:
-            pages = list(pool.map(
-                lambda st: _search_request(mine, dict(params, start=str(st))), starts))
-        for start, (page, perr) in zip(starts, pages):
-            if perr:
-                got.incomplete = f"results from {start:,} on could not be fetched ({perr})"
-                return got
-            got.rows += [_search_row(h) for h in page.get("results") or []]
-        if total > KEYWORD_FETCH_MAX:
-            got.incomplete = (f"fetched the first {KEYWORD_FETCH_MAX:,} of {total:,} results"
-                              + (f" for {organism}" if organism else "")
-                              + ", the search fetch limit (LIS_MCP_MINE_SEARCH_MAX)")
-    got.cols = ["type", "identifier", "name", "organism", "version", "description"]
-    return got
+            for (mine, rows), (got, err) in zip(jobs, pool.map(ask, jobs)):
+                hits = {key(row) for row in got[0]} if got else set()
+                found[mine] = found[mine] | hits
+                if err or got[1] > len(got[0]):
+                    unasked[mine] += sum(1 for row in rows if key(row) not in hits)
+    return ([(row, held | {m for m, keys in found.items() if key(row) in keys})
+             for row, held in page], {m: n for m, n in unasked.items() if n})
 
 
 def _genus_short_names(genus: str):
@@ -2585,20 +2743,29 @@ def _keyword_search(args) -> str:
     scope = ", ".join(x for x in (f"category {category}" if category else "", label) if x)
     title = f"Keyword search{' (' + scope + ')' if scope else ''}"
 
-    def compute():
-        plans = [(m, organisms_for(m)) for m in mines]
-        with ThreadPoolExecutor(max_workers=len(plans)) as pool:
-            fetched = list(pool.map(lambda p: _search_all(p[0], base, p[1]), plans))
-        ok = [f for f in fetched if not f.error]
-        tokens = _spelling_tokens({genus} if genus else set())
-        items = _merge(ok, tokens, ["type", "identifier"], None, key_cols=(0, 1))
-        return (fetched, items), all(not f.error and not f.incomplete for f in fetched)
+    plans = [(m, organisms_for(m)) for m in mines]
+    tokens = _spelling_tokens({genus} if genus else set())
 
-    key = ("search", tuple(mines), query, category, genus, species)
+    def read(depth):
+        def compute():
+            fetched, broad = _search_mines(plans, base, depth)
+            for f in fetched:
+                f.broad = broad
+            return (fetched, _rank_hits(fetched, tokens, broad)), all(map(_settled, fetched))
+        return _merged_result(("search", tuple(mines), query, category, genus, species,
+                               depth), compute)
+
+    offset = max(0, int(args.get("offset") or 0))
+    size = max(1, min(int(args.get("max_results") or PAGE_MAX), PAGE_MAX))
+    depth = SEARCH_STEP
     facts = _Facts()
     facts.mines, facts.view = mines, ["type", "identifier", "name", "organism", "version",
                                       "short", "description", "taxon", "strain", "relevance"]
-    result = _merged_result(key, compute)
+    result = read(depth)
+    if result and result[0][0].broad and offset + size > depth:
+        depth = min(-(-(offset + size) // SEARCH_STEP) * SEARCH_STEP,
+                    max(SEARCH_STEP, KEYWORD_FETCH_MAX))
+        result = read(depth)
     if result is None:
         facts.pending = True
         _project_hits(args, query, category, label, facts, notes)
@@ -2625,22 +2792,81 @@ def _keyword_search(args) -> str:
     if not items and any(not f.error for f in fetched) and \
             tools_catalog.looks_like_gene_name(query.strip('"')):
         tail.append(name_pointer(query.strip('"')))
-    out = _reply(args, title, query, fetched, items, head_extra=notes, tail_extra=tail,
-                 facts=facts, visible=6)
-    _project_hits(args, query, category, label, facts, notes)
+    unasked = {}
+    if fetched[0].broad and ok:
+        out, unasked = _broad_reply(title, query, category, tokens, fetched, items, depth,
+                                    offset, size, notes, tail, facts)
+    else:
+        out = _reply(args, title, query, fetched, items, head_extra=notes, tail_extra=tail,
+                     facts=facts, visible=6)
+    _project_hits(args, query, category, label, facts, notes, unasked)
     return out
 
 
+def _broad_reply(title, query, category, tokens, fetched, items, depth, offset, size, notes,
+                 tail, facts):
+    """(reply, {mine: rows it could not be asked about}): one page of a search too broad
+    to read whole, best matches first, each row marked with every mine it matches in."""
+    facts.fetched, facts.items, facts.offset = fetched, items, offset
+    ranked = facts.ranked = _Ranked(items, fetched, depth)
+    ok = [f for f in fetched if not f.error]
+    labels = ", ".join(f.mine for f in ok)
+    head = _shortfalls(fetched, query)
+    if len(ok) > 1:
+        head.append("sources — " + "; ".join(f"{f.mine} {f.total:,} result(s)" for f in ok)
+                    + ". Too many to compare whole, so how many the mines share is not "
+                    "known; 'in' says which of them each row below matches in.")
+    head.append(f"Best text matches first; the first {KEYWORD_FETCH_MAX:,} of a mine's list "
+                "can be paged. Words are ORed: a quoted phrase or AND matches fewer.")
+    head += notes
+    if offset >= len(items):
+        return (f"{title} — {query} [mine{'s' * (len(ok) > 1)}: {labels}]: no rows at "
+                f"offset={offset}; {len(items):,} row(s) can be paged.\n" + "\n".join(head),
+                {})
+    page, unasked, fits = items[offset:offset + size], {}, 0
+    if len(ok) > 1:
+        # Look up only rows that will be shown.
+        used = 0
+        for fits, (row, _held) in enumerate(page, 1):
+            used += len(" | ".join("" if v is None else str(v) for v in row[:6])) + 3
+            if used > ROW_BUDGET:
+                break
+        page, unasked = _find_holders(page[:fits], ok, query, category, tokens)
+        for mine, n in unasked.items():
+            head.append(f"NOT CHECKED — whether {n} row(s) below also match in {mine}: a row "
+                        f"not marked {mine} is unverified there, not absent.")
+        facts.items = items[:offset] + page + items[offset + len(page):]
+    cols = list(ok[0].cols) + ["in"] * (len(ok) > 1)
+    rows = [list(row[:6]) + (["both" if len(held) == len(ok) else ", ".join(sorted(held))]
+                             if len(ok) > 1 else []) for row, held in page]
+    out = _render(title, labels, query, rows, cols, ranked.total, size, offset=offset,
+                  pageable=True, size_max=PAGE_MAX, facts=facts,
+                  more=ranked.more(facts, offset + len(page)))
+    if len(ok) > 1:
+        out = out.replace(f"[mine: {labels}]", f"[mines: {labels}]", 1)
+    first, _sep, rest = out.partition("\n")
+    return _cap("\n".join([first, *head, rest]) + "\n\n" + "\n".join(tail)), unasked
+
+
 @projection
-def _project_hits(rec, args, query, category, label, facts, notes):
+def _project_hits(rec, args, query, category, label, facts, notes, unasked=None):
     """mine_search: one record per hit, and each mine's counts over its whole result."""
     rec.query("keyword", query=query, category=category, taxon=label or args.get("taxon"),
-              sort="category,identifier")
+              sort="relevance_desc" if facts.ranked else "relevance_desc,category,identifier")
     refs = facts.sources(rec)
     if facts.unanswered(rec, refs):
         return
     for text in notes:
         rec.note("scope.not_narrowed", text)
+    if facts.ranked and facts.ranked.total is None and len(facts.fetched) > 1:
+        rec.note("overlap.not_counted", "the mines' results are too many to compare whole, so "
+                 "how many they share, and the total of distinct records, are not known.",
+                 "info")
+    for mine, n in (unasked or {}).items():
+        rec.partial = True
+        rec.note("membership.not_checked", f"{n} record(s) could not be looked up in {mine}: "
+                 "without its source_ref, unverified there, not absent.", source=refs[mine],
+                 retryable=True)
     for f in facts.fetched:
         for facet, dimension in (("Category", "category"), ("organism.shortName", "organism")):
             values = (getattr(f, "facets", {}) or {}).get(facet) or {}
@@ -3330,7 +3556,10 @@ def mine_tools() -> list:
             "every indexed class and field (genes, proteins, families, QTL, ontology "
             "terms…), with quoted phrases, OR, AND NOT and a trailing *. A phrase does "
             "not match inside a longer word, so its counts differ from "
-            "mine_gene_description's substring match. Gives each mine's total and counts by "
+            "mine_gene_description's substring match. Unquoted words are ORed: 'seed "
+            "protein' matches every record with either word, millions; quote or AND them. "
+            "Rows come best text match first (rarer words, shorter fields), which is no "
+            "evidence of function. Gives each mine's total and counts by "
             "category and organism, as a mine's results page does; category narrows "
             "to one of them.",
             {"query": {"type": "string",

@@ -1475,6 +1475,107 @@ def test_mine_search_offset_past_the_end_reports_the_total(mine, monkeypatch):
     assert "no rows at offset=300; the merged result has 280 row(s)" in out
 
 
+def _ranked_mines(monkeypatch, lists, lookup_fails=False):
+    """A search fake that keeps each mine's order: lists[mine] = [(identifier, score)]. A
+    lookup, '(<query>) AND ("<id>" OR ...)', matches those of its records so named."""
+    asked = []
+
+    def fake(url, accept=""):
+        if "/service/model" in url:
+            return {"model": {"classes": {"Gene": {}}}}
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(url).query).items()}
+        name = url.split("/service/")[0].rsplit("/", 1)[-1]
+        hits, start = lists.get(name, []), int(q["start"])
+        asked.append((name, q["q"], start))
+        if ") AND (" in q["q"]:
+            if lookup_fails:
+                raise TimeoutError("timed out")
+            wanted = set(re.findall(r'"([^"]+)"', q["q"].split(") AND (")[1]))
+            hits = [h for h in hits if h[0] in wanted]
+        return {"wasSuccessful": True, "totalHits": len(hits),
+                "facets": {"Category": {"Gene": len(hits)}},
+                "results": [{"type": "Gene", "relevance": score, "fields": {
+                    "primaryIdentifier": i, "organism.name": "Glycine max"}}
+                    for i, score in hits[start:start + int(q["size"])]]}
+    monkeypatch.setattr(M, "_get", fake)
+    return asked
+
+
+def _hit_rows(out):
+    return [line.split(" | ") for line in out.splitlines() if line.startswith("  Gene | ")]
+
+
+def test_mine_search_lists_the_best_matches_first(mine, catalog, monkeypatch):
+    """Sorted by identifier, 'nodulation' opened with genes of unknown function. A shared
+    record counts at its better score, and ties go by identifier."""
+    _ranked_mines(monkeypatch, {
+        "legumemine": [("glyma.Z", 1), ("glyma.C", .5), ("glyma.B", .5), ("glyma.A", .4)],
+        "glycinemine": [("glyma.Z", 1), ("glyma.A", .9)]})
+    out = M._keyword_search({"query": "kinase", "taxon": "Glycine max"})
+    assert [r[1] for r in _hit_rows(out)] == ["glyma.Z", "glyma.A", "glyma.B", "glyma.C"]
+    assert "Merged: 4 distinct row(s): 2 in both, 2 legumemine only" in out
+
+
+def test_a_broad_search_reads_the_best_matches_and_pages_on(mine, catalog, monkeypatch):
+    """'seed protein' matches millions of records: reading 30,000 from each mine before
+    replying took minutes, and every page read them again."""
+    monkeypatch.setattr(M, "KEYWORD_FETCH_MAX", 1000)
+    n = 3000
+    order = [(f"glyma.G{i:05d}", 1 - i / n) for i in range(n)]
+    asked = _ranked_mines(monkeypatch, {
+        "legumemine": order, "glycinemine": order[1::2] + order[::2]})
+    args = {"query": "seed protein", "taxon": "Glycine max", "max_results": 40}
+    seen, offset = [], 0
+    while offset < 520:
+        out = M._keyword_search({**args, "offset": offset})
+        rows = _hit_rows(out)
+        assert f"continue with offset={offset + 40}" in out
+        assert all(r[-1] == "both" for r in rows), "each row is looked up in the other mine"
+        seen += [r[1] for r in rows]
+        offset += 40
+    assert len(seen) == len(set(seen)) == 520, "a deeper read must not move earlier rows"
+    assert "legumemine 3,000 result(s); glycinemine 3,000 result(s)" in out
+    assert "distinct" not in out and "in both," not in out
+    assert "showing the first 40 row(s) — continue" in M._keyword_search(args)
+    pages = [(m, start) for m, q, start in asked if ") AND (" not in q]
+    assert len(pages) == len(set(pages)), "no page is fetched twice"
+    assert max(start for _m, start in pages) == 900
+    out = M._keyword_search({**args, "offset": 1980})
+    assert "continue with" not in out
+    assert "row(s) can be paged" in M._keyword_search({**args, "offset": 2500})
+
+
+def test_a_broad_search_marks_a_row_only_one_mine_matches(mine, catalog, monkeypatch):
+    monkeypatch.setattr(M, "KEYWORD_FETCH_MAX", 600)
+    shared = [(f"glyma.G{i:05d}", .5) for i in range(900)]
+    lists = {"legumemine": [("glyma.ONLY", 1)] + shared, "glycinemine": shared}
+    _ranked_mines(monkeypatch, lists)
+    args = {"query": "seed", "taxon": "Glycine max", "max_results": 3}
+    assert [r[-1] for r in _hit_rows(M._keyword_search(args))] == ["legumemine", "both", "both"]
+    M.reset_cache()
+    _ranked_mines(monkeypatch, lists, lookup_fails=True)
+    out = M._keyword_search(args)
+    assert "NOT CHECKED — whether 1 row(s) below also match in glycinemine" in out
+
+
+def test_a_broad_search_of_one_mine_has_its_total(mine, monkeypatch):
+    monkeypatch.setattr(M, "KEYWORD_FETCH_MAX", 600)
+    _ranked_mines(monkeypatch, {"legumemine": [(f"g{i:04d}", .5) for i in range(900)]})
+    out = M._keyword_search({"query": "seed", "max_results": 5})
+    assert "showing 5 of 900 row(s) — continue with offset=5" in out
+    assert "sources —" not in out
+
+
+def test_a_result_cut_at_the_fetch_limit_is_fetched_once(mine, monkeypatch):
+    monkeypatch.setattr(M, "FETCH_CHUNK", 10)
+    monkeypatch.setattr(M, "FETCH_MAX", 20)
+    _paged(monkeypatch, mine, 65)
+    M._mine_gene({"about": "expression", "gene": "G", "max_results": 5})
+    before = len(mine["urls"])
+    out = M._mine_gene({"about": "expression", "gene": "G", "max_results": 5, "offset": 5})
+    assert "INCOMPLETE" in out and len(mine["urls"]) == before
+
+
 # --- every mine that covers the subject -------------------------------------------------
 def _by_mine(rows_by_mine, cols=("Gene > Name", "Gene > Assembly Version")):
     """A fake _get answering each mine with its own rows."""
