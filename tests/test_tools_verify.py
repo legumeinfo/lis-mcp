@@ -28,6 +28,15 @@ def test_haplotype_and_point_release_ids_are_extracted():
     assert ids["collections"] == ["ISC494698.gnm1_hap2.ann1.WXZF", "ISC494698.gnm1_hap2.G6BY"]
 
 
+def test_a_chromosome_is_not_taken_for_a_collection():
+    text = ("On glyma.Wm82.gnm4.Gm12:1-500 and Wm82.gnm4.Gm13, medtr.R108.gnmHiC_1.chr1, "
+            "and x.gnm1.LG01:5-9; the genome is Wm82.gnm4.4PTR and a made-up one Wm82.gnm4.ZZ99.")
+    assert V.extract_ids(text)["collections"] == ["Wm82.gnm4.4PTR", "Wm82.gnm4.ZZ99"]
+    # A published key of that shape is still found, by lookup.
+    assert V.extract_ids("See Wm82.gnm4.Gm12.", {"Wm82.gnm4.Gm12"})["collections"] == [
+        "Wm82.gnm4.Gm12"]
+
+
 def _stub(monkeypatch):
     statuses = {
         "10.1126/science.1077937": {"status": "ok", "notices": [], "checked": "crossref",

@@ -30,9 +30,12 @@ _DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.IGNORECASE)
 _GENE_RE = re.compile(rf"\b{lis_ids.ABBREV}\.{lis_ids.GENOME}\.{lis_ids.ANN}\.[A-Za-z0-9_.-]+")
 # Genome and annotation IDs end in a 4-character key. `annN`, `expr` and `metN` are parts
 # of longer IDs (annotation, expression, methylation), so they are never taken as a key.
+# Nor is a chromosome (`<strain>.gnmN.Gm12`, `….chr1`) or anything with coordinates after
+# it: a real chromosome was reported NOT FOUND as a collection. No published key has those
+# shapes; one that did would still be found by lookup in the catalog.
 _COLLECTION_RE = re.compile(
-    rf"\b{lis_ids.GENOME}(?:\.{lis_ids.ANN})?\.(?!(?:expr|met\d|{lis_ids.ANN})\b)"
-    r"[A-Za-z0-9]{4}\b")
+    rf"\b{lis_ids.GENOME}(?:\.{lis_ids.ANN})?\.(?!(?:expr|met\d|{lis_ids.ANN}"
+    r"|[A-Z][a-z]\d\d|[Cc]hr[0-9A-Z])\b)[A-Za-z0-9]{4}\b(?!:\d)")
 _ASSEMBLY_RE = re.compile(r"\bGC[AF]_\d{9}\.\d+\b")
 _DOTTED_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")     # \w: IDs carry names like Nicolás
 # A gene-shaped token that ends like a file (`glyma.Wm82.gnm4.ann1.T8TQ.gene_models_main.
