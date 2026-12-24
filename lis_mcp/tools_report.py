@@ -54,7 +54,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, tools_lis, tools_mine
+from . import config, packets, records, tools_lis, tools_mine
+from .packets import projection
 
 from .results import fail
 from .tool import Tool
@@ -472,9 +473,15 @@ def _existing(repo, label, fingerprint):
     return ""
 
 
-def _file(repo, label, title, body, fingerprint):
+class Uncertain(GitHubError):
+    """GitHub may have filed the issue: the request was sent and its answer never came."""
+
+
+def _file(repo, label, title, body, fingerprint, facts=None):
+    facts = facts if facts is not None else {}
     existing = _existing(repo, label, fingerprint)
     if existing:
+        facts.update(disposition="duplicate", url=existing)
         return f"already reported, so nothing new was filed: {existing}"
     with _DAILY_LOCK:
         day = datetime.date.today().isoformat()
@@ -484,8 +491,16 @@ def _file(repo, label, title, body, fingerprint):
             return fail(f"this server has filed its {_daily_limit()} reports for today; "
                         "nothing was filed. Try again tomorrow.")
         _DAILY["count"] += 1
-    issue = _github("POST", f"/repos/{repo}/issues",
-                    {"title": title, "body": body, "labels": [label] if label else []})
+    try:
+        issue = _github("POST", f"/repos/{repo}/issues",
+                        {"title": title, "body": body, "labels": [label] if label else []})
+    except GitHubError as e:
+        if re.search(r"HTTP 4\d\d", str(e)) or "private key" in str(e) or "App" in str(e):
+            raise                       # refused, or never sent
+        raise Uncertain(str(e)) from None
+    except OSError as e:                # a timeout while reading the answer
+        raise Uncertain(f"GitHub's answer was lost ({type(e).__name__})") from None
+    facts.update(disposition="filed", url=issue.get("html_url"))
     return f"filed: {issue.get('html_url', '(no URL returned)')}"
 
 
@@ -512,6 +527,32 @@ async def _ask_user(title, body):
     # whose name never matched, so a yes read as a no.
     return (getattr(result, "action", None) == "accept"
             and getattr(result, "data", None) == "File this issue")
+
+
+@projection
+def _project_issue(rec, args, verified, disposition, url=None):
+    """report_data_issue: what became of the report, and what its evidence was re-read
+    from. A preview's confirmation token is only in the readable reply."""
+    rec.query("report", service=args["service"], field=args["field"])
+    src = [records.mine(rec, verified["subject"].split("/")[0], retrieved_at=packets.now())
+           if args["service"] == "mine" else
+           rec.source("datastore-metadata", verified["commit"] or None,
+                      retrieved_at=packets.now())]
+    if disposition in ("filed", "duplicate"):
+        src.append(rec.source("GitHub"))
+    if disposition == "filed":
+        rec.effect = {"state": "committed", "artifacts": [], "external_id": url}
+    rec.add("issue", src, service=args["service"], field=args["field"],
+            disposition=disposition, reference=url,
+            verification=f"re-read from {verified['source']}")
+    rec.page("report", 1)
+
+
+@projection
+def _project_uncertain(rec, args):
+    """The request to file was sent and its answer lost: an issue may exist."""
+    rec.query("report", service=args["service"], field=args["field"])
+    rec.effect = {"state": "unknown", "artifacts": [], "external_id": None}
 
 
 async def _report(args):
@@ -557,30 +598,39 @@ async def _report(args):
         if not _token_ok(confirm, body):
             return fail("the confirmation token is expired or does not match this report "
                         "(the source or the arguments changed). Preview it again.")
-        return await _guarded_file(repo, label, title, body, fingerprint)
+        return await _guarded_file(repo, label, title, body, fingerprint, args, verified)
 
     title, body, fingerprint = _draft(args, verified, "confirmed by the user")
     answer = await _ask_user(title, body)
     if answer is True:
-        return await _guarded_file(repo, label, title, body, fingerprint)
+        return await _guarded_file(repo, label, title, body, fingerprint, args, verified)
     if answer is False:
+        _project_issue(args, verified, "declined")
         return "the user declined; nothing was filed."
     if public:
         return fail("this server files reports only after the user confirms in a dialog, "
                     "and this client cannot show one; nothing was filed.")
     title, body, fingerprint = _draft(args, verified, "agent-confirmed after preview")
     token = _sign(body, int(time.time()) + TOKEN_TTL)
+    _project_issue(args, verified, "preview")
     return (f"PREVIEW — nothing has been filed. Show the user this issue for {repo} "
             f"(label {label}); if they agree, call report_data_issue again with the same "
             f"arguments and confirm='{token}' (valid {TOKEN_TTL // 60} minutes).\n\n"
             f"Title: {title}\n\n{body}")
 
 
-async def _guarded_file(repo, label, title, body, fingerprint):
+async def _guarded_file(repo, label, title, body, fingerprint, args, verified):
+    facts = {}
     try:
-        out = await asyncio.to_thread(_file, repo, label, title, body, fingerprint)
+        out = await asyncio.to_thread(_file, repo, label, title, body, fingerprint, facts)
+    except Uncertain as e:
+        _project_uncertain(args)
+        return fail(f"{e}. Whether the issue was filed is unknown: check the repository's "
+                    "issues before trying again.", "effect.unknown")
     except GitHubError as e:
         return fail(f"{e}; nothing was filed.")
+    if facts:
+        _project_issue(args, verified, facts["disposition"], facts["url"])
     return out
 
 
