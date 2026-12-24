@@ -168,6 +168,14 @@ have nothing to ask the user about.
 after the user confirms in the client's own dialog, never on the agent's word after a
 preview. Set it on a shared server.
 
+## Structured results
+
+Tools reply with readable text. They can also return typed JSON
+(`structuredContent`) that a program can read without parsing the text. This is off until
+you name the tools in `LIS_MCP_STRUCTURED_TOOLS`, and unsetting it turns it off again.
+[Structured results](structured-output.md) describes the format, what it costs, how to
+turn it on in steps, and how to go back.
+
 ## Keeping the catalog current
 
 `lis-autocontent populate-catalog` builds the catalog, and each build is published as
@@ -291,6 +299,8 @@ them at startup.
 | `LIS_MCP_HOME` | `/work` in the image | The only directory local file arguments may name. Same as `-C`. |
 | `LIS_MCP_TOOLSET` | `public` over HTTP, `full` over stdio | Which tools to serve. See [Toolsets](#toolsets). `--toolset` overrides it. |
 | `LIS_MCP_DEPLOYMENT` | `local` | `public` makes `report_data_issue` file only after the user confirms in the client's dialog. See [Write operations](#write-operations-and-file-access). |
+| `LIS_MCP_STRUCTURED_TOOLS` | unset | Tools that also return typed JSON: `all`, or names separated by commas. See [Structured results](structured-output.md). |
+| `LIS_MCP_STRUCTURED_MAX_BYTES` | `200000` | The largest structured result, in bytes. It is sent twice, beside the text. |
 | `LIS_MCP_SESSION_IDLE_TIMEOUT` | `604800` (7 days) | Seconds before an idle session is dropped. `none` keeps sessions. |
 | `LIS_MCP_LOG_DIR` | unset (`/var/log/lis-mcp` with Compose) | Write request and error logs to daily files here instead of the server's output. See [Logs and sessions](#logs-and-sessions). |
 | `LIS_MCP_LOG_DAYS` | `14` | Days of log files to keep. |
@@ -324,6 +334,7 @@ them at startup.
 | `LIS_MCP_MINE_SEARCH_MAX` | `30000` | The most keyword-search results `mine_search` fetches from one mine, per organism. |
 | `LIS_MCP_MINE_FETCH_CHUNK`, `LIS_MCP_MINE_FETCH_WORKERS` | `10000`, `6` | Rows per request to a mine, and requests run at once per mine. |
 | `LIS_MCP_MINE_TIME_BUDGET` | `45` | Seconds a call waits for a large fetch before it replies that the fetch is still running. The fetch continues, and the same call collects the result later. |
+| `LIS_MCP_MINE_CACHE_SECONDS` | `21600` (6 hours) | How long a mine's answer is reused. A new catalog also clears it. |
 | `LIS_MCP_MINE_CACHE_ROWS` | `500000` | How many rows of merged results are kept for paging. |
 
 ### Browser links

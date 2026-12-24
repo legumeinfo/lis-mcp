@@ -10,7 +10,8 @@ called Legumista until 2026-12; the old name survives only in the DSCensor branc
 mines, scholarly literature search and full-text read, NCBI datasets/EDirect, and a
 samtools/bcftools/tabix suite — to any MCP-speaking client. `lis-mcp` is the only
 command. [`README.md`](README.md) covers connecting a client, [`docs/tools.md`](docs/tools.md)
-the tools, and [`docs/self-hosting.md`](docs/self-hosting.md) running and configuring a server.
+the tools, [`docs/self-hosting.md`](docs/self-hosting.md) running and configuring a server,
+and [`docs/structured-output.md`](docs/structured-output.md) the typed JSON results.
 
 The repository used to also hold an agentic research pipeline (crawl → corpus → ideation)
 that drove these same tools from an internal loop. That is gone; the tools now have
@@ -49,6 +50,12 @@ Everything is one package, `lis_mcp/`:
   repository.
 - `results.py` — result conventions every tool uses: `fail`, `count_phrase`,
   `SourceSummary`, and `_cap` (`LIS_MCP_TOOL_MAX_CHARS`).
+- `contract.py`, `schemas/` — structured results: what each tool's may hold.
+  `contract.py` is the one editable source; `python -m lis_mcp.contract` writes the schemas
+  and their manifest (`--check` reports stale ones, and a test runs it).
+- `packets.py` — a call's `Recording`, the `@projection` functions that fill it, and
+  `finish`, which makes a valid structured result of it or a minimal error.
+- `records.py` — the sources and identity fields tools share in structured results.
 - `net.py` — outbound HTTP (`_get`, `_get_bytes`, `_get_doc`) through the SSRF guard
   (`_validate_url`).
 - `workspace.py` — `_sandbox_path`, the guard on local file arguments.
@@ -74,6 +81,7 @@ Everything is one package, `lis_mcp/`:
   - `tools_extract.py` (`extract_features`), `tools_browser.py` (`jbrowse_link`,
     `gcv_link`), `tools_report.py` (`report_data_issue`, served only with
     `--allow-report` and a GitHub App; it authenticates only as that App).
+- `htslib_text.py` — what samtools, bcftools and tabix files print, as typed rows.
 - `_pysam_worker.py` — runs one htslib operation (a `samtools`/`bcftools` call, or a
   `read_region` read) in a child process for `tools_pysam` (standalone: stdlib + pysam
   only).
@@ -157,6 +165,13 @@ Beside it:
   default), the request log's (logging must never break a request), argument coercion in
   `mcp_server.py` (an uncoercible value is left as sent, for validation to report), and an
   article page that fails to parse partway (`tools_literature.py` keeps what it parsed).
+- **Every tool has a structured result.** A new tool or mode needs its entry in
+  `contract.py` and a `@projection` that records what the handler established, on every
+  path that returns. Record facts from the data, never by parsing the reply or wrapping
+  its text. Served tools without a contract, stale schemas, calls whose structured result
+  is invalid and modes no test produces all fail the suite. It is off by default
+  (`LIS_MCP_STRUCTURED_TOOLS`), and the text must not depend on it. The rules are in
+  [`docs/structured-output.md`](docs/structured-output.md#changing-a-contract).
 - **Never present a cap as a total.** Any list that can be truncated is described with
   `results.count_phrase`.
 - **Names go through `resolve_taxon`.** No tool splits a taxon string by hand.

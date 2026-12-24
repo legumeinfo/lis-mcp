@@ -42,6 +42,9 @@ error says why. Other wording in a reply means:
 So an outage never reads as "nothing found". A reply that finds nothing means there is
 nothing to find in the sources it names.
 
+A server can also be set to return each result as typed JSON beside the text, for programs
+that read it. See [Structured results](structured-output.md).
+
 ## LIS Data Store
 
 | Tool | What it does |

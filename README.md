@@ -129,6 +129,8 @@ Please see [docs/tools.md](docs/tools.md) for more detail.
 
 You can run the MCP server on your own computer or server with Docker, for example to
 read genomics files on your own disk. See [docs/self-hosting.md](docs/self-hosting.md).
+A server you run can also return typed JSON beside its text, for programs: see
+[docs/structured-output.md](docs/structured-output.md).
 
 ## License
 

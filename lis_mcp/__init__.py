@@ -12,6 +12,11 @@ the bridge.
 
   results.py          result conventions: fail/ToolOutput, count_phrase, source reports,
                       the MAX_CHARS cap
+  contract.py         what each tool's structured result may hold: the one source of the
+                      schemas/ it generates (python -m lis_mcp.contract)
+  packets.py          records what a call established and makes the structured result from
+                      it: paging, size limit, validation, minimal errors
+  records.py          the records and sources tools share: genes, collections, taxa, papers
   net.py              outbound HTTP through the SSRF guard (_get, _get_bytes, _get_doc)
   workspace.py        the sandbox every local file argument is resolved through
   egress_proxy.py     the loopback proxy that keeps htslib's own HTTP off non-public hosts
@@ -33,6 +38,7 @@ the bridge.
   tools_ncbi.py       ncbi_datasets and ncbi_entrez (NCBI's datasets program and EDirect)
   tools_pysam.py      samtools, bcftools, read_region, tabix_index
   _pysam_worker.py    the child process each htslib operation runs in
+  htslib_text.py      what samtools, bcftools and tabix files print, as typed rows
   tools_extract.py    extract_features: strand-correct sequence for a gene list
   tools_browser.py    jbrowse_link and gcv_link
   tools_verify.py     verify_ids: a draft's identifiers checked against their sources

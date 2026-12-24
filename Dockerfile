@@ -171,6 +171,10 @@ missing = {'lis_find','lis_files','lis_gene','samtools','bcftools','read_region'
 - set(_HANDLERS); \
 assert not missing, missing; \
 print(len(_HANDLERS), 'tools served')"; \
+    python -m lis_mcp.contract --check; \
+    LIS_MCP_STRUCTURED_TOOLS=all python -c "\
+from lis_mcp.mcp_server import build_server; build_server(); \
+print('structured contracts OK')"; \
     python -c "\
 import shutil; \
 missing = [b for b in ('datasets','esearch','efetch','esummary','xtract') if not shutil.which(b)]; \
