@@ -14,7 +14,8 @@ import shutil
 import signal
 import subprocess
 
-from . import config
+from . import config, packets, records
+from .packets import projection
 from .results import MAX_CHARS, _cap, count_phrase
 from .tool import Tool
 
@@ -55,8 +56,9 @@ def _exec(argv: list, stdin: bytes = None, timeout: int = 90) -> subprocess.Comp
     return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
-def _run_cli(argv: list, stdin: bytes = None, timeout: int = 90) -> str:
-    """Run a local CLI (no shell — argv list) and return capped stdout, or an error."""
+def _run_cli(argv: list, stdin: bytes = None, timeout: int = 90, facts=None) -> str:
+    """Run a local CLI (no shell — argv list) and return capped stdout, or an error.
+    `facts` learns the whole output."""
     try:
         p = _exec(argv, stdin, timeout)
     except FileNotFoundError:
@@ -67,6 +69,8 @@ def _run_cli(argv: list, stdin: bytes = None, timeout: int = 90) -> str:
     err = p.stderr.decode("utf-8", "replace").strip()
     if p.returncode != 0 and not out:
         return f"[exit {p.returncode}] {err or '(no output)'}"
+    if facts is not None:
+        facts["out"] = out
     return _cap(out + (f"\n[stderr] {err}" if err else "")) or "(empty output)"
 
 
@@ -148,7 +152,88 @@ def _ncbi_datasets(args) -> str:
     out, err = _datasets(argv)
     if err and out is None:
         return err
+    _project_datasets(argv, out)
     return _records(out, "record(s)")
+
+
+@projection
+def _project_datasets(rec, argv, out):
+    """ncbi_datasets with args: one `dataset` per record the program printed, its values
+    kept by JSON Pointer. The arguments are not repeated: only the subcommand is."""
+    sub = argv[0].strip().lower()
+    entity = next((a.lower() for a in argv[1:] if not a.startswith("-")), sub)
+    mode = {"version": "version", "taxonomy": "taxonomy"}.get(
+        sub, "taxonomy" if entity == "taxonomy" else "summary")
+    rec.query(mode, subcommand=sub, entity=None if sub == "version" else entity,
+              format="json")
+    src = rec.source("NCBI Datasets", retrieved_at=packets.now())
+    if mode == "version":
+        found = re.search(r"\d+(?:\.\d+)+\S*", out or "")
+        rec.add("client_version", src, version=found and found.group(0))
+        rec.page("version", 1)
+        return
+    lines = [line for line in (out or "").splitlines() if line.strip()]
+    parsed, total = [], None
+    try:
+        docs = [json.loads(out)] if lines else []
+    except ValueError:
+        docs = None
+    if docs is None:
+        try:
+            docs = [json.loads(line) for line in lines]
+        except ValueError:
+            docs = None
+    if docs is None:                       # a table or help text: its lines, unread
+        rec.add("dataset", src, entity=entity, fields=[
+            packets.native("line", line, f"/{i}") for i, line in enumerate(lines[:400])])
+        rec.note("format.not_records", "the program printed text, not JSON records: its lines "
+                 "are kept as they are.")
+        rec.page("record", end="capped" if len(lines) > 400 else "exhausted")
+        return
+    for doc in docs:                       # one document holds its records in `reports`
+        inner = doc.get("reports") if isinstance(doc, dict) else None
+        if isinstance(inner, list):
+            parsed += inner
+            total = packets.whole(doc.get("total_count"))
+        elif doc not in ({}, {"total_count": 0}):
+            parsed.append(doc)
+    clipped = 0
+    for item in parsed:
+        fields, lost = packets.flatten(item)
+        clipped += bool(lost)
+        ids = {f["path"].rsplit("/", 1)[-1]: f["lexical"] for f in reversed(fields)
+               if f["path"].count("/") <= 2}
+        rec.add("dataset", src, entity=entity, fields=fields, native_id=next(
+            (ids[k] for k in ("accession", "gene_id", "tax_id", "taxId") if ids.get(k)), None))
+    if clipped:
+        rec.note("fields.capped", f"{clipped} record(s) have more values than are listed.")
+    rec.page("record", max(total or 0, len(parsed)))
+
+
+@projection
+def _project_assemblies(rec, taxon, rows, note=""):
+    """ncbi_datasets for a taxon: its public genome assemblies. `rows` are the records."""
+    rec.query("assemblies", taxon=taxon, sort="level,release_date_desc")
+    src = rec.source("NCBI Datasets", retrieved_at=packets.now())
+    for r in rows[:_ASSEMBLY_ROWS]:
+        info, stats = r.get("assembly_info") or {}, r.get("assembly_stats") or {}
+        organism = r.get("organism") or {}
+        names = organism.get("infraspecific_names") or {}
+        rec.add("assembly_record", src, locator=r["accession"],
+                taxon=records.taxon(organism.get("organism_name"), organism.get("tax_id")),
+                accession={"namespace": "INSDC assembly" if r["accession"].startswith("GCA")
+                           else "RefSeq assembly", "value": r["accession"],
+                           "field": "accession"},
+                paired=r.get("paired_accession")
+                or (info.get("paired_assembly") or {}).get("accession"),
+                level=info.get("assembly_level"), assembly_name=info.get("assembly_name"),
+                cultivar=names.get("cultivar") or names.get("ecotype") or names.get("strain"),
+                project=_first_bioproject(info) or None,
+                release_date=info.get("release_date"),
+                contig_n50=packets.whole(stats.get("contig_n50")))
+    if note:
+        rec.note("assembly.none", note, "info")
+    rec.page("assembly", len(rows))
 
 
 def _records(out: str, noun: str) -> str:
@@ -197,6 +282,8 @@ def _assembly_table(taxon: str, flags: list, fall_back: bool = False):
     if err and out is None:
         low = err.lower()
         if "no genome data" in low or "no assemblies" in low or "no records" in low:
+            _project_assemblies(taxon, [], "NCBI knows the taxon and holds no public genome "
+                                           "assembly for it.")
             return (f"No genome assemblies are currently available in NCBI for "
                     f"taxon '{taxon}' (the name resolves, but no genome data exists).")
         return err
@@ -219,20 +306,22 @@ def _assembly_table(taxon: str, flags: list, fall_back: bool = False):
                      str(st.get("contig_n50") or "?"),
                      ai.get("release_date") or "?",
                      _first_bioproject(ai) or "-",
-                     org.get("organism_name") or "?"))
+                     org.get("organism_name") or "?", r))
     if not rows:
         if fall_back and out.strip():
             return None
+        _project_assemblies(taxon, [], "the search ran and returned no assembly.")
         return f"No assemblies found in NCBI for taxon '{taxon}'."
     # Count everything the program returned, then show the most complete assemblies
     # first (level, then newest), so the displayed slice is the informative one and the
     # header never presents the display cap as the total.
     rows.sort(key=lambda r: (_LEVEL_RANK.get(r[1], 9), -int(re.sub(r"\D", "", r[3]) or 0)))
+    _project_assemblies(taxon, [r[-1] for r in rows])
     total, rows = len(rows), rows[:_ASSEMBLY_ROWS]
     hdr = (f"{count_phrase(len(rows), total, 'assembly(ies)')} for '{taxon}', most complete "
            "first (accession | level | contig N50 | date | BioProject | organism):\n")
     body = "\n".join(f"  {acc}  [{lvl}]  contigN50={n50}  {date}  {bp}  {name}"
-                     for acc, lvl, n50, date, bp, name in rows)
+                     for acc, lvl, n50, date, bp, name, _raw in rows)
     return _cap(hdr + body)
 
 
@@ -284,11 +373,142 @@ def _ncbi_entrez(args) -> str:
     fetch_argv = [action, *_edirect_slice(retmax)]
     if action == "efetch" and fmt:
         fetch_argv += ["-format", fmt]
-    out = _run_cli(fetch_argv, stdin=search)
+    facts = {}
+    out = _run_cli(fetch_argv, stdin=search, facts=facts)
+    if not out.startswith(("error", "[")):
+        _project_entrez(args, db, query, action, fmt, facts.get("out", ""), total, retmax)
     if total is not None and not out.startswith(("error", "[")):
         out = (f"(the search matched {total:,} record(s); fetched at most {retmax})\n"
                + out)
     return out
+
+
+def _entrez_query(rec, mode, db, query, action, fmt, total, shown):
+    """The question and its source. An Entrez search counts its hits, which are not always
+    the records returned (one SRA hit can be several runs)."""
+    rec.query(mode, db=db, query=query, action=action, format=fmt, sort="entrez_order")
+    src = rec.source("NCBI Entrez", db, retrieved_at=packets.now())
+    if total is not None:
+        rec.note("search.matched", f"the search matched {total:,} record(s) of {db}; at most "
+                 f"{shown} were fetched.", "info", source=src)
+    return src
+
+
+def _entrez_id(node):
+    return node.get("uid") or node.findtext("Id")
+
+
+@projection
+def _project_entrez(rec, args, db, query, action, fmt, out, total, retmax):
+    """ncbi_entrez for a database without its own table: each document summary as typed
+    fields, or the fetched records as the format writes them."""
+    import xml.etree.ElementTree as ET
+    src = _entrez_query(rec, action, db, query, action, fmt, total, retmax)
+    if action == "efetch":
+        body = out.strip()
+        limit = packets.MAX_BYTES // 3
+        if body:
+            rec.add("entrez_record", src, database=db, format=fmt or "native", body=body[:limit])
+        if len(body) > limit:
+            rec.partial = True
+            rec.note("body.truncated", "the fetched records are longer than one result: the "
+                     "text is cut. Lower retmax.")
+        rec.page("response", end="exhausted" if total is not None and total <= retmax
+                 and len(body) <= limit else "unknown" if total is None else "capped")
+        return
+    blocks, unread = re.findall(r"<DocumentSummary\b.*?</DocumentSummary>", out, re.S), 0
+    for block in blocks:
+        try:
+            node = ET.fromstring(block)
+        except ET.ParseError:
+            unread += 1
+            continue
+        fields, lost = _xml_fields(node)
+        rec.add("entrez_record", src, database=db, native_id=_entrez_id(node), format="docsum",
+                fields=fields)
+        if lost:
+            rec.note("fields.capped", "a record has more values than are listed.")
+    if unread or (out.strip() and not blocks and total):
+        rec.partial = True
+        rec.note("record.unparsed", "some of the response could not be read as records.",
+                 source=src)
+    rec.page("record", total if total is not None and not unread
+             and total >= len(rec.records) else None)
+
+
+def _xml_fields(node, limit=400):
+    """The text and attributes of an XML record as `native` fields, by element path, and
+    how many past `limit` were left out."""
+    out = []
+
+    def walk(element, path):
+        for name, value in element.attrib.items():
+            out.append(packets.native(name, value, f"{path}/@{name}"))
+        children = list(element)
+        if not children and (element.text or "").strip():
+            out.append(packets.native(element.tag, element.text.strip(), path))
+        seen = {}
+        for child in children:
+            seen[child.tag] = seen.get(child.tag, 0) + 1
+            walk(child, f"{path}/{child.tag}[{seen[child.tag]}]")
+    walk(node, "")
+    return out[:limit], max(0, len(out) - limit)
+
+
+@projection
+def _project_runs(rec, query, rows, total, retmax):
+    """ncbi_entrez on sra: one record per run. `rows` are runinfo rows."""
+    src = _entrez_query(rec, "sra", "sra", query, "efetch", "runinfo", total, retmax)
+    for row in rows:
+        rec.add("run", src, locator=row["Run"], run_id=row["Run"], project=row.get("BioProject"),
+                sample=row.get("BioSample"), organism=row.get("ScientificName"),
+                strategy=row.get("LibraryStrategy"), bases=packets.whole(row.get("bases")),
+                fields=[packets.native(k, v) for k, v in row.items() if k and v
+                        and k not in ("Run", "BioProject", "BioSample", "ScientificName",
+                                      "LibraryStrategy", "bases")])
+    rec.page("run", end="unknown" if total is None else
+             "capped" if total > retmax or len(rows) >= retmax and total > len(rows)
+             else "exhausted")
+
+
+@projection
+def _project_ncbi_genes(rec, query, nodes, unread, total, retmax):
+    """ncbi_entrez on gene: one record per NCBI Gene, its location 1-based and closed."""
+    src = _entrez_query(rec, "gene", "gene", query, "esummary", "", total, retmax)
+    for d in nodes:
+        current = d.findtext("CurrentID") or "0"
+        status = {"0": "live", "": "live", "1": "secondary", "2": "discontinued"}.get(
+            (d.findtext("Status") or "").strip(), "unknown")
+        status = "replaced" if status == "secondary" and current != "0" else status
+        info = d.find("GenomicInfo/GenomicInfoType")
+        region, side = None, "unknown"
+        if info is not None and (info.findtext("ChrStart") or "").isdigit() \
+                and (info.findtext("ChrStop") or "").isdigit() and info.findtext("ChrAccVer"):
+            start, stop = int(info.findtext("ChrStart")), int(info.findtext("ChrStop"))
+            region = {"contig": info.findtext("ChrAccVer"), "start": min(start, stop) + 1,
+                      "end": max(start, stop) + 1, "convention": "one_based_closed"}
+            side = "-" if start > stop else "+"
+        gid = _entrez_id(d)
+        rec.add("gene_record", src, locator=f"GeneID:{gid}", gene_id=gid, status=status,
+                symbol=d.findtext("Name"), description=d.findtext("Description"),
+                aliases=[a.strip() for a in (d.findtext("OtherAliases") or "").split(",")
+                         if a.strip()],
+                replacement=current if status == "replaced" else None,
+                taxon=records.taxon(d.findtext("Organism/ScientificName"),
+                                    d.findtext("Organism/TaxID")), region=region, strand=side,
+                fields=[packets.native(c.tag, c.text.strip()) for c in d
+                        if not len(c) and (c.text or "").strip() and c.tag not in (
+                            "Id", "Name", "Description", "Status", "CurrentID",
+                            "OtherAliases")])
+    if unread:
+        rec.partial = True
+        rec.note("record.unparsed", f"{unread} record(s) of the response could not be read.",
+                 source=src)
+    if not nodes and _DOTTED_LOCUS.search(query):
+        rec.note("query.locus_name", "NCBI Gene does not index another annotation's dotted "
+                 "locus names, so this empty search is not an absence.")
+    rec.page("gene", total if total is not None and total >= len(nodes) and not unread
+             else None)
 
 
 def _sra_table(query: str, retmax: int, search: bytes, total) -> str:
@@ -298,16 +518,18 @@ def _sra_table(query: str, retmax: int, search: bytes, total) -> str:
     if err:
         return _missing("ncbi_entrez") if err.startswith("__missing__") else err
     import csv
-    rows = []
+    rows, found = [], []
     for row in csv.DictReader(io.StringIO(out)):
         run = row.get("Run")
         if not run:
             continue
+        found.append(row)
         rows.append((run, row.get("Platform") or "?", row.get("Model") or "?",
                      row.get("spots") or "?", row.get("bases") or "?",
                      row.get("LibraryLayout") or "?", row.get("ScientificName") or "?"))
         if len(rows) >= retmax:
             break
+    _project_runs(query, found, total, retmax)
     if not rows:
         return f"No SRA runs found for '{query}'."
     # The Count is of SRA records (experiments/runs as indexed), so it can differ from the
@@ -340,14 +562,16 @@ def _gene_table(query: str, retmax: int, search: bytes, total) -> str:
     out, err = _cli_raw(["esummary", *_edirect_slice(retmax)], stdin=search)
     if err:
         return _missing("ncbi_entrez") if err.startswith("__missing__") else err
-    rows = []
+    rows, nodes, unread = [], [], 0
     # One DocumentSummarySet per EDirect batch, so parse the records one by one rather
     # than the output as one document.
     for block in re.findall(r"<DocumentSummary\b.*?</DocumentSummary>", out, re.S):
         try:
             d = ET.fromstring(block)
         except ET.ParseError:
+            unread += 1
             continue
+        nodes.append(d)
         gid = d.findtext("Id") or d.get("uid") or "?"
         status = _GENE_STATUS.get(d.findtext("Status") or "0", "")
         if status == "secondary" and (d.findtext("CurrentID") or "0") != "0":
@@ -363,6 +587,7 @@ def _gene_table(query: str, retmax: int, search: bytes, total) -> str:
                      d.findtext("Description") or "", loc or "no location",
                      d.findtext("OtherAliases") or "",
                      d.findtext("Organism/ScientificName") or "?", status))
+    _project_ncbi_genes(query, nodes, unread, total, retmax)
     if not rows:
         return f"No NCBI Gene records found for '{query}'." + (
             _LOCUS_TAG_HINT if _DOTTED_LOCUS.search(query) else "")

@@ -161,7 +161,7 @@ def _stub_pdf(monkeypatch, text, npages=12):
         return pages, "https://example.org/paper.pdf", npages, start_page, None
 
     monkeypatch.setattr(N, "_fetch_pdf_text", fake)
-    monkeypatch.setattr(N, "_paper_record", lambda doi: (
+    monkeypatch.setattr(N, "_paper_record", lambda doi, **_kw: (
         "REC", None, {"title": "Stub paper", "year": 2020, "doi": doi, "status": {}}))
     return calls
 
@@ -229,7 +229,7 @@ def test_read_paper_propagates_fetch_errors_in_both_modes(monkeypatch):
     """Whichever shape is asked for, a failed resolve/download must surface as the
     fetcher's error text rather than an empty or misleading result."""
     monkeypatch.setattr(N, "_fetch_pdf_text",
-                        lambda doi, url, max_pages, start_page=1: (None, "", 0, 0, "error: provide 'doi' or 'url'"))
+                        lambda doi, url, max_pages, start_page=1, **_kw: (None, "", 0, 0, "error: provide 'doi' or 'url'"))
     assert N._read_paper({}) == "error: provide 'doi' or 'url'"
     assert N._read_paper({"pattern": "x"}) == "error: provide 'doi' or 'url'"
 
@@ -469,7 +469,7 @@ def test_a_full_text_read_survives_an_openalex_outage(monkeypatch):
     status went unchecked rather than crash or say nothing."""
     from lis_mcp.results import fail
     _stub_pdf(monkeypatch, _PAPER)
-    monkeypatch.setattr(N, "_paper_record", lambda doi: (
+    monkeypatch.setattr(N, "_paper_record", lambda doi, **_kw: (
         fail("OpenAlex lookup failed: TimeoutError: timed out"), None, None))
     out = N._read_paper({"doi": "10.1/x", "url": "https://example.org/paper.pdf"})
     assert out.startswith("doi:10.1/x: the record could not be fetched (OpenAlex lookup "

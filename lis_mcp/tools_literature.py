@@ -17,8 +17,9 @@ import urllib.request
 from html.parser import HTMLParser
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, pubstatus
+from . import config, packets, pubstatus, records
 from .net import _get, _get_doc
+from .packets import attempt, projection
 from .results import MAX_CHARS, _cap, count_phrase
 from .tool import Tool
 
@@ -193,20 +194,21 @@ def _openalex_paper(w: dict) -> dict:
             "status": pubstatus.from_openalex(w), "source": "openalex"}
 
 
-def _paper_record(doi: str):
+def _paper_record(doi: str, facts=None):
     """One work's record: full abstract, identifiers, work type, open-access status, and
     retraction status from BOTH OpenAlex and Crossref. Returns (text, work, paper): the
     record as the model reads it, the OpenAlex work (None when OpenAlex lacks the DOI or
     could not be reached), and the paper dict with its merged status (None likewise).
     `text` is an error (`fail`) only when OpenAlex could not be asked; a DOI it lacks is
-    an answer about the DOI."""
+    an answer about the DOI. `facts` learns what each service said."""
     from .results import fail
+    facts = facts if facts is not None else {}
     try:
         w = _get(f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}"
                  f"?mailto={config.contact_email()}")
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            crossref = pubstatus.check_doi(doi)
+            crossref = facts["crossref"] = pubstatus.check_doi(doi)
             st = crossref.get("status")
             if st == "not_found":
                 where = "doi.org does not know it either — the DOI is wrong or fabricated"
@@ -222,12 +224,14 @@ def _paper_record(doi: str):
                                                 or "registered, no notices")
                          + (f' — "{crossref["title"]}"' if crossref.get("title") else ""))
             return f"OpenAlex has no work with doi:{doi}. {where}.", None, None
+        facts["openalex"] = f"HTTP {e.code}"
         return fail(f"OpenAlex lookup failed: HTTP {e.code}"), None, None
     except Exception as e:  # noqa: BLE001
+        facts["openalex"] = type(e).__name__
         return fail(f"OpenAlex lookup failed: {type(e).__name__}: {e}"), None, None
     p = _openalex_paper(w)
     p["doi"] = p["doi"] or doi
-    crossref = pubstatus.check_doi(doi)
+    crossref = facts["crossref"] = pubstatus.check_doi(doi)
     p["status"] = pubstatus.merge(p["status"], crossref)
     oa = w.get("open_access") or {}
     refs = w.get("referenced_works") or []
@@ -285,7 +289,7 @@ def _europepmc_rows(query, n, include_preprints=True, from_year=None, to_year=No
             "pmid": r.get("pmid") or "", "pmcid": r.get("pmcid") or "",
             "year": r.get("pubYear"), "cited_by": r.get("citedByCount"),
             "venue": r.get("journalTitle") or "",
-            "authors": [a.strip() for a in (r.get("authorString") or "").split(",")[:8] if a.strip()],
+            "authors": [a.strip() for a in (r.get("authorString") or "").split(",") if a.strip()],
             "abstract": r.get("abstractText") or "",
             "preprint": r.get("source") == "PPR",
             "status": {}, "source": "europepmc"})
@@ -319,7 +323,7 @@ def _oa_pdf_url(doi: str, work=None):
 
 
 def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1, work=None,
-                    web_pages=False):
+                    web_pages=False, facts=None):
     """Resolve and download a paper and extract its text page by page. Returns
     (pages, source, n_pages, first_page, error) where `pages` is a list of
     (page_number, text) and error is None on success.
@@ -340,6 +344,8 @@ def _fetch_pdf_text(doi: str, url: str, max_pages, start_page=1, work=None,
             return None, url, 0, 0, err
     else:
         listed, failures = _oa_pdf_url(doi, work)
+        if facts is not None:
+            facts["lookups"] = failures
         kind = None
         if listed:
             kind, payload, url, err = _load_paper(listed, False)
@@ -409,7 +415,7 @@ def _read_paper(args, web_pages=False):
     pattern = args.get("pattern") or ""
     if not doi and not url:
         return "error: provide 'doi' or 'url'"
-    rx = None
+    rx, facts = None, {}
     if pattern:      # refused before any request
         try:
             rx = re.compile(pattern, re.IGNORECASE if args.get("ignore_case", True) else 0)
@@ -418,8 +424,9 @@ def _read_paper(args, web_pages=False):
     wants_text = bool(args.get("text") or pattern or args.get("start_page") or url)
     record = work = paper = None
     if doi:
-        record, work, paper = _paper_record(doi)
+        record, work, paper = _paper_record(doi, facts=facts)
         if not wants_text:
+            _project_record(args, doi, record, work, paper, facts)
             if work is None:
                 return record
             pdf = _listed_pdf(work)
@@ -433,7 +440,9 @@ def _read_paper(args, web_pages=False):
     # to put in context — hence the different max_pages defaults.
     pages, url, npages, first, err = _fetch_pdf_text(
         doi, url, args.get("max_pages") or (None if rx else 30),
-        start_page=args.get("start_page") or 1, work=work, web_pages=web_pages)
+        start_page=args.get("start_page") or 1, work=work, web_pages=web_pages, facts=facts)
+    _project_text(args, doi, (record, work, paper), facts, pages, url, npages, first, err, rx,
+                  context)
     header = _text_header(doi, record, paper) + "\n\n" if doi else ""
     if err:
         return err if err.startswith("error") else header + err
@@ -442,17 +451,161 @@ def _read_paper(args, web_pages=False):
     return header + _read_text(pages, url, npages, first, rx, pattern, context)
 
 
+def _fitting(pages, npages):
+    """The pages whose text fits one reply: ([(page, its block)], the page that did not)."""
+    parts, used = [], 0
+    for number, text in pages:
+        block = f"--- page {number} of {npages} ---\n" + re.sub(r"\n{3,}", "\n\n", text).strip()
+        if used + len(block) > MAX_CHARS:
+            return parts, number
+        parts.append((number, block))
+        used += len(block) + 1
+    return parts, None
+
+
+def _matches(pages, rx, context):
+    """Every line `rx` matches: (page, line number, the lines around it, the first's
+    number), with line numbers from 1 within the page."""
+    for number, text in pages:
+        lines = [" ".join(line.split()) for line in text.splitlines()]
+        for i, line in enumerate(lines):
+            if line and rx.search(line):
+                start = max(0, i - context)
+                yield number, i + 1, lines[start: i + context + 1], start + 1
+
+
+def _record_sources(rec, doi, record, paper, facts):
+    """OpenAlex and Crossref as sources of a DOI's record; the OpenAlex reference first."""
+    error = facts.get("openalex") or (
+        "the record could not be fetched" if getattr(record, "is_error", False) else "")
+    refs = [rec.source("OpenAlex", state="failed" if error else "answered", reason=error)]
+    if facts.get("crossref"):
+        refs += records.doi_sources(rec, facts["crossref"])
+    return refs
+
+
+def _document(rec, refs, doc_id, doi, work, paper, facts, **fields):
+    """The `document` record: what the services say of the work, and `fields` of the text."""
+    known = dict(paper or {"doi": doi, "status": facts.get("crossref"),
+                           "title": (facts.get("crossref") or {}).get("title")})
+    oa = (work or {}).get("open_access") or {}
+    src = [r for r in refs if rec.answered(r)]
+    rec.add("document", src, document_id=doc_id, publication=records.paper(known)
+            if doi or paper else None,
+            open_access=oa.get("oa_status") or ("yes" if oa.get("is_oa") else None),
+            work_type=(work or {}).get("type"), abstract=known.get("abstract"),
+            reference_count=len(work["referenced_works"])
+            if work and isinstance(work.get("referenced_works"), list) else None,
+            cited_by=packets.whole(known.get("cited_by")), **fields)
+
+
+@projection
+def _project_record(rec, args, doi, record, work, paper, facts):
+    """read_paper by DOI alone: the work's record, or what is known of a DOI OpenAlex
+    lacks."""
+    rec.query("metadata", doi=doi)
+    refs = _record_sources(rec, doi, record, paper, facts)
+    status = (facts.get("crossref") or {}).get("status")
+    found = work is not None or status in pubstatus.CHECKED | {"non_crossref"}
+    tried = [attempt("id", "failed" if facts.get("openalex") else "hit" if work is not None
+                     else "miss", refs[0], [doi] if work is not None else ())]
+    if len(refs) > 1:
+        tried.append(attempt("id", "failed" if status == "unknown" else
+                             "hit" if status != "not_found" else "miss", refs[-1],
+                             [doi] if status not in ("unknown", "not_found") else ()))
+    rec.resolve(0, doi, tried, [doi] if found else ())
+    if found:
+        listed = _listed_pdf(work) if work else ""
+        _document(rec, refs, f"doi:{doi}", doi, work, paper, facts,
+                  access="available" if listed else "metadata", url=listed,
+                  format="pdf" if listed else None,
+                  gaps={} if listed else {"url": "not_available"})
+    if status == "not_found":
+        rec.note("doi.not_registered", "doi.org does not know this DOI: it is wrong or "
+                 "fabricated.")
+    elif status == "non_crossref":
+        rec.note("status.not_checked", "the DOI is registered with another agency than "
+                 "Crossref, so no retraction status is available here.")
+    rec.page("record", int(found))
+
+
+@projection
+def _project_text(rec, args, doi, about, facts, pages, url, npages, first, err, rx, context):
+    """read_paper's text: the document, then a passage per page read or per matching
+    line, with the page (and line) each is on."""
+    record, work, paper = about
+    shown = packets.file_ref(url or args.get("url"))
+    rec.query("matches" if rx else "pages", doi=doi, document_ref=shown or f"doi:{doi}",
+              text=bool(args.get("text")) or None, pattern_ref=args.get("pattern"),
+              context=context if rx else None,
+              ignore_case=args.get("ignore_case", True) if rx else None, sort="page")
+    refs = _record_sources(rec, doi, record, paper, facts) if doi else []
+    for failure in facts.get("lookups") or ():
+        name, _, why = failure.partition(" (")
+        refs.append(rec.source("Unpaywall" if name == "Unpaywall" else "OpenAlex locations",
+                               state="failed", reason=why.rstrip(")")))
+    doc_id = f"doi:{doi}" if doi else shown
+    if err:
+        if err.startswith("error"):
+            rec.source("Publisher document", shown or None, state="failed",
+                       reason=err.removeprefix("error: "))
+            return
+        _document(rec, refs, doc_id, doi, work, paper, facts, access="unavailable")
+        rec.note("document.no_open_copy", "no open-access copy this server could read is "
+                 "listed: that says nothing of what the paper reports.")
+        rec.page("record", 1)
+        return
+    src = rec.source("Publisher document", shown, retrieved_at=packets.now())
+    web = "(a web page" in url
+    readable = any(text.strip() for _n, text in pages)
+    link = re.match(r"https?://\S+", url or "")
+    _document(rec, [*refs, src], doc_id, doi, work, paper, facts, page_count=npages,
+              access="available" if readable else "no_text", format="html" if web else "pdf",
+              url=link.group(0).split("?")[0] if link else None)
+    if web:
+        rec.note("document.web_page", "the source is a web page: a page here is a part of its "
+                 "text, not a page to cite.")
+    if not readable:
+        rec.note("document.no_text", "no text could be extracted: likely a scanned document.")
+        rec.page("record", 1)
+        return
+    if rx is None:
+        blocks, stopped = _fitting(pages, npages)
+        texts = dict(pages)
+        if not blocks:                             # one page longer than a whole reply
+            blocks = [(first, texts[first])]
+            rec.note("passage.truncated", f"page {first} is longer than one result: its "
+                     "text is cut.")
+            stopped = first + 1 if first < npages else None
+        for number, _block in blocks:
+            text = re.sub(r"\n{3,}", "\n\n", texts[number]).strip()[:MAX_CHARS]
+            if text:
+                rec.add("passage", src, locator=f"page {number}", document_id=doc_id,
+                        page=number, role="body", text=text)
+        last = blocks[-1][0]
+        if stopped or last < npages:
+            rec.note("document.continues", f"pages {first} to {last} of {npages}: continue "
+                     f"with start_page={last + 1}.", "info")
+        rec.page("record", end="exhausted" if first == 1 and last == npages else "capped")
+        return
+    total = 0
+    for number, line, window, start in _matches(pages, rx, context):
+        total += 1
+        if total <= _MAX_HITS:
+            rec.add("passage", src, locator=f"page {number} line {line}", document_id=doc_id,
+                    page=number, line_start=start, line_end=start + len(window) - 1,
+                    role="match", text="\n".join(window))
+    searched = pages[-1][0]
+    if first > 1 or searched < npages:
+        rec.note("document.partly_searched", f"pages {first} to {searched} of {npages} were "
+                 "searched.")
+    rec.page("record", total + 1)
+
+
 def _read_text(pages, url, npages, first, rx, pattern, context) -> str:
     """The text of the pages read, or the lines matching `rx`, capped and paged."""
     if rx is None:
-        parts, used, stopped_at = [], 0, None
-        for number, text in pages:
-            block = f"--- page {number} of {npages} ---\n" + re.sub(r"\n{3,}", "\n\n", text).strip()
-            if used + len(block) > MAX_CHARS:
-                stopped_at = number
-                break
-            parts.append(block)
-            used += len(block) + 1
+        parts, stopped_at = _fitting(pages, npages)
         if stopped_at == first:
             # A single page longer than the cap: hard-cut it and point at the next page.
             more = (f"\n[continue with start_page={first + 1}]" if first < npages else "")
@@ -462,17 +615,12 @@ def _read_text(pages, url, npages, first, rx, pattern, context) -> str:
         head = f"[pages {first}–{last_shown} of {npages}] source: {url}\n\n"
         tail = (f"\n\n[stopped before page {stopped_at} to stay under {MAX_CHARS:,} "
                 f"characters — continue with start_page={stopped_at}]" if stopped_at else "")
-        return head + "\n".join(parts) + tail
+        return head + "\n".join(block for _n, block in parts) + tail
     hits, total = [], 0
-    for number, text in pages:
-        lines = [" ".join(line.split()) for line in text.splitlines()]
-        for i, line in enumerate(lines):
-            if not (line and rx.search(line)):
-                continue
-            total += 1
-            if len(hits) < _MAX_HITS:
-                window = [x for x in lines[max(0, i - context): i + context + 1] if x]
-                hits.append(f"p.{number}: " + " ⏎ ".join(x[:200] for x in window))
+    for number, _line, window, _start in _matches(pages, rx, context):
+        total += 1
+        if len(hits) < _MAX_HITS:
+            hits.append(f"p.{number}: " + " ⏎ ".join(x[:200] for x in window if x))
     if not hits:
         return (f"No matches for /{pattern}/ in {url} (searched pages {first}–"
                 f"{pages[-1][0]} of {npages}).")
@@ -501,7 +649,7 @@ def _crossref_row(it, source, date_key="issued"):
             "cited_by": it.get("is-referenced-by-count"),
             "venue": (it.get("container-title") or [None])[0] or source,
             "authors": [f"{x.get('given','')} {x.get('family','')}".strip()
-                        for x in (it.get("author") or [])[:6]],
+                        for x in (it.get("author") or [])],
             "abstract": _clean_abstract(it.get("abstract") or ""),
             "preprint": it.get("type") == "posted-content",
             "status": pubstatus.from_crossref(it), "source": source}
@@ -549,6 +697,7 @@ def _fuse(ranked):
             seen_here.add(key)
             scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
             rows[key] = _merge_paper(rows.get(key), paper)
+            rows[key].setdefault("ranks", []).append((_source, rank))
     return [rows[k] for k in sorted(scores, key=lambda k: (-scores[k], k))]
 
 
@@ -563,6 +712,31 @@ _EPMC_FIELDS = (
     "KW", "LANG", "MESH", "OPEN_ACCESS", "ORGANISM", "PMCID", "PUB_TYPE", "PUB_YEAR", "SRC",
     "TITLE", "TITLE_ABS")
 _EPMC_FIELD_RE = re.compile(r"(?<![A-Za-z_])(?:" + "|".join(_EPMC_FIELDS) + r"):")
+
+
+@projection
+def _project_works(rec, args, query, fielded, include_preprints, summary, ranked, n):
+    """paper_search: one record per work, with its rank in every source that returned it."""
+    rec.query("fielded" if fielded else "fused", query=query,
+              include_preprints=include_preprints, from_year=args.get("from_year"),
+              to_year=args.get("to_year"),
+              sort="source rank" if fielded else "reciprocal rank fusion")
+    refs = {r.name: rec.source(r.name, state="answered" if r.ok else "failed",
+                               reason=r.error, retrieved_at=packets.now())
+            for r in summary.reports}
+    merged = _fuse([(name, [dict(p) for p in papers]) for name, papers in ranked])
+    unchecked = 0
+    for rank, paper in enumerate(merged[:n], 1):
+        notice = records.paper(paper)
+        unchecked += notice["notice"] == "not_checked"
+        rec.add("work", [refs[name] for name, _r in paper["ranks"]], publication=notice,
+                rank=rank, ranks=[{"source_ref": refs[name], "rank": r}
+                                  for name, r in paper["ranks"]],
+                abstract=paper.get("abstract"), cited_by=packets.whole(paper.get("cited_by")))
+    if unchecked:
+        rec.note("status.not_checked", f"{unchecked} work(s) came only from a source that "
+                 "gives no retraction status: verify them before citing.")
+    rec.page("work", end="capped" if len(merged) > n else "unknown")
 
 
 def _paper_search(args):
@@ -627,6 +801,7 @@ def _paper_search(args):
                 papers = [p for p in papers if not p.get("preprint")]
             summary.add(SourceReport(name, hits=len(papers)))
             ranked.append((name, papers))
+    _project_works(args, query, fielded, include_preprints, summary, ranked, n)
     if summary.all_failed():
         return fail(summary.failure_text("paper search"))
     merged = _fuse(ranked)

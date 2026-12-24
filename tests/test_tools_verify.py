@@ -1,6 +1,8 @@
 """verify_ids — extraction and per-kind verdicts, fully offline (every lookup stubbed)."""
 from types import SimpleNamespace
 
+import pytest
+
 from lis_mcp import pubstatus, tools_catalog, tools_mine
 from lis_mcp import tools_verify as V
 
@@ -32,7 +34,8 @@ def _stub(monkeypatch):
     monkeypatch.setattr(tools_mine, "_gene_presence",
                         lambda mine, a: (["glyma.Wm82.gnm4.ann1.Glyma.12G040000"], None))
     ctl = SimpleNamespace(collections=[{"id": "Wm82.gnm4.ann1.T8TQ",
-                                        "path": "Glycine/max/annotations/Wm82.gnm4.ann1.T8TQ"}])
+                                        "path": "Glycine/max/annotations/Wm82.gnm4.ann1.T8TQ"}],
+                          provenance=lambda: {})
     monkeypatch.setattr(tools_catalog, "controller", lambda: ctl)
     monkeypatch.setattr(V, "_cli_raw", lambda argv, **k: (None, "__missing__datasets"))
 
@@ -143,17 +146,19 @@ def test_dois_in_markdown_and_prose_are_extracted_whole_and_nothing_more():
         "10.1016/s0014-5793(01)03313-0", "10.1128/aem.02567-10"]
 
 
+@pytest.mark.stubbed_results
 def test_a_doi_passed_as_a_link_is_checked_as_the_doi(monkeypatch):
     """The `dois` description accepts https://doi.org/ links; Crossref takes bare DOIs."""
     seen = []
-    monkeypatch.setattr(V, "verify_doi", lambda d, title="": (seen.append((d, title)), ("FOUND", d))[1])
+    monkeypatch.setattr(V, "verify_doi", lambda d, title="", facts=None: (seen.append((d, title)), ("FOUND", d))[1])
     V._verify({"dois": ["https://doi.org/10.1093/nar/gkab1000", "doi:10.1/A"],
                "citations": [{"doi": "http://dx.doi.org/10.1/B", "title": "T"}]})
     assert seen == [("10.1093/nar/gkab1000", ""), ("10.1/A", ""), ("10.1/b", "T")]
 
 
+@pytest.mark.stubbed_results
 def test_a_doi_outside_the_prose_pattern_can_still_be_passed_explicitly(monkeypatch):
     seen = []
-    monkeypatch.setattr(V, "verify_doi", lambda d, title="": (seen.append(d), ("FOUND", d))[1])
+    monkeypatch.setattr(V, "verify_doi", lambda d, title="", facts=None: (seen.append(d), ("FOUND", d))[1])
     V._verify({"dois": ["10.1002/(SICI)1097-4636(199812)43:4<338::AID-JBM1>3.0.CO;2-G"]})
     assert seen == ["10.1002/(SICI)1097-4636(199812)43:4<338::AID-JBM1>3.0.CO;2-G"]

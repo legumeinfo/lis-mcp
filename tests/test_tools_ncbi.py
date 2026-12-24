@@ -84,7 +84,7 @@ def _stub_entrez(monkeypatch, fetched):
         calls.append(argv), subprocess.CompletedProcess(argv, 0, _ENVELOPE, b""))[1])
     monkeypatch.setattr(N, "_cli_raw", lambda argv, stdin=None, timeout=120:
                         (calls.append(argv), (fetched, None))[1])
-    monkeypatch.setattr(N, "_run_cli", lambda argv, stdin=None, timeout=90:
+    monkeypatch.setattr(N, "_run_cli", lambda argv, stdin=None, timeout=90, facts=None:
                         (calls.append(argv), fetched)[1])
     return calls
 

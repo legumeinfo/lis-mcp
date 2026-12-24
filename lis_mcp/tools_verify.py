@@ -15,7 +15,8 @@ OF CONCERN, CORRECTED, UPDATED).
 import asyncio
 import re
 
-from . import pubstatus, tools_catalog, tools_mine
+from . import packets, pubstatus, records, tools_catalog, tools_mine
+from .packets import projection
 from .results import _cap, fail
 from .tool import Tool
 from .tools_ncbi import _cli_raw
@@ -130,9 +131,13 @@ MATCH_AT, PARTIAL_AT = 0.8, 0.5
 
 
 # Each verifier returns (verdict, line). Verdicts: FOUND, NOT FOUND, MISMATCH, UNCHECKED.
-def verify_doi(doi: str, claimed_title: str = ""):
+# `facts` learns what the line was written from: the DOI's status report and how its title
+# compares, or `asked`, the [(source, key, error)] consulted.
+def verify_doi(doi: str, claimed_title: str = "", facts=None):
     status = pubstatus.check_doi(doi)
     st = status.get("status")
+    facts = facts if facts is not None else {}
+    facts.update(doi=status, title_match="unknown" if claimed_title else "not_checked")
     if st == "unknown":
         return "UNCHECKED", f"DOI {doi} — UNCHECKED ({status.get('error', 'lookup failed')})"
     if st == "not_found":
@@ -145,6 +150,10 @@ def verify_doi(doi: str, claimed_title: str = ""):
     verdict, detail = "FOUND", "FOUND"
     if claimed_title:
         sim = title_similarity(claimed_title, title)
+        if title:
+            facts.update(title_match="mismatch" if sim < PARTIAL_AT else
+                         "match" if sim >= MATCH_AT else "unknown",
+                         detail=f"title similarity {sim:.2f}")
         if sim < PARTIAL_AT:
             verdict = "MISMATCH"
             detail = f"MISMATCH (claimed title does not match; similarity {sim:.2f})"
@@ -166,7 +175,7 @@ def _genus_mine(gene_id: str) -> str:
     return "" if err or not mine or mine == tools_mine.MINE else mine
 
 
-def verify_gene(gene_id: str):
+def verify_gene(gene_id: str, facts=None):
     """FOUND in the pan-legume mine, else in the species' genus mine.
 
     The two can spell one gene differently: ArachisMine's
@@ -174,7 +183,10 @@ def verify_gene(gene_id: str):
     arahy.Tifrunner.gnm1.ann1.Arahy.6J3HHE. Checking legumemine alone reported real genes
     NOT FOUND, beside guidance not to cite them."""
     pan = tools_mine.MINE
+    facts = facts if facts is not None else {}
+    asked = facts.setdefault("asked", [])
     ids, err = tools_mine._gene_presence(pan, {"gene": gene_id})
+    asked.append((records.MINES, pan, err))
     if err:
         return "UNCHECKED", f"gene {gene_id} — UNCHECKED ({err})"
     if gene_id in (ids or []):
@@ -183,6 +195,7 @@ def verify_gene(gene_id: str):
     genus = _genus_mine(gene_id)
     if genus:
         gids, gerr = tools_mine._gene_presence(genus, {"gene": gene_id})
+        asked.append((records.MINES, genus, gerr))
         if gerr:
             return "UNCHECKED", (f"gene {gene_id} — UNCHECKED: not in {pan} as written, and "
                                  f"{genus} could not be checked ({gerr})")
@@ -193,13 +206,15 @@ def verify_gene(gene_id: str):
         if gids:
             near.append((genus, gids))
     if near:
+        facts["detail"] = "not found as written; " + "; ".join(
+            f"{m} has {', '.join(found[:3])}" for m, found in near)
         return "NOT FOUND", (f"gene {gene_id} — NOT FOUND as written; "
                              + "; ".join(f"{m} has {', '.join(found[:3])}"
                                          for m, found in near))
     return "NOT FOUND", f"gene {gene_id} — NOT FOUND in {' or '.join(checked)}"
 
 
-def verify_collection(cid: str):
+def verify_collection(cid: str, facts=None):
     ctl = tools_catalog.controller()
     if ctl is None:
         return "UNCHECKED", f"collection {cid} — UNCHECKED (no LIS catalog is loaded)"
@@ -210,14 +225,18 @@ def verify_collection(cid: str):
                          f"{tools_catalog.catalog_stamp(ctl)}")
 
 
-def verify_assembly(acc: str):
+def verify_assembly(acc: str, facts=None):
     out, err = _cli_raw(["datasets", "summary", "genome", "accession", acc,
                          "--as-json-lines"])
+    absent = re.search(r"no genome data|no assemblies|not found", err or "", re.IGNORECASE)
+    if facts is not None:
+        facts["asked"] = [("NCBI Datasets", None, "" if not err or absent else
+                           "not installed on this server" if err.startswith("__missing__")
+                           else err)]
     if err and err.startswith("__missing__"):
         return "UNCHECKED", f"assembly {acc} — UNCHECKED (the NCBI datasets CLI is not installed)"
     if err:
-        low = err.lower()
-        if "no genome data" in low or "no assemblies" in low or "not found" in low:
+        if absent:
             return "NOT FOUND", f"assembly {acc} — NOT FOUND in NCBI"
         return "UNCHECKED", f"assembly {acc} — UNCHECKED ({err[:120]})"
     if (out or "").strip():
@@ -234,16 +253,70 @@ def _bare_doi(doi: str) -> str:
     return _DOI_PREFIX.sub("", doi.strip())
 
 
+_KINDS = (("dois", "doi"), ("genes", "gene"), ("collections", "collection"),
+          ("assemblies", "assembly"))
+
+
+@projection
+def _project_checks(rec, args, extracted, findings):
+    """verify_ids: one `check` per input, in the order given: the identifiers found in the
+    text, then each item of each list, then each citation. An identifier given twice, or
+    cited under two titles, is two inputs, checked once each way. `findings` maps (kind,
+    identifier, claimed title) to (verdict, facts)."""
+    inputs = [(kind, value, "", "text") for key, kind in _KINDS for value in extracted[key]]
+    for key, kind in _KINDS:
+        given = [str(x).strip() for x in args.get(key) or []]
+        inputs += [(kind, v, "", "explicit") for v in given if v]
+    inputs += [("citation", str(c.get("doi") or "").strip(), str(c.get("title") or ""),
+                "explicit") for c in args.get("citations") or [] if isinstance(c, dict)
+               and str(c.get("doi") or "").strip()]
+    origins = {origin for *_rest, origin in inputs}
+    rec.query("mixed" if len(origins) > 1 else origins.pop(),
+              input_kinds=list(dict.fromkeys(kind for kind, *_rest in inputs)),
+              input_count=len(inputs), sort="input_order")
+    for ordinal, (kind, value, title, origin) in enumerate(inputs):
+        wanted = "doi" if kind == "citation" else kind
+        ident = _bare_doi(value) if wanted == "doi" else value
+        if kind == "citation":
+            ident = ident.lower()
+        verdict, facts = findings[wanted, ident, title]
+        published = None
+        if wanted == "doi":
+            status = facts["doi"]
+            src = records.doi_sources(rec, status)
+            if status["status"] not in ("unknown", "not_found"):
+                published = records.publication(doi=ident, title=status.get("title"),
+                                                **records.notice_of(status))
+        elif wanted == "collection":
+            src = [records.catalog(rec)]
+        else:
+            src = [rec.source(system, key, state="failed" if err else "answered", reason=err,
+                              retrieved_at=packets.now()) for system, key, err in facts["asked"]]
+        rec.add("check", src, input_kind=kind, ordinal=ordinal, origin=origin,
+                identifier=value, normalized=ident if ident != value else None,
+                status={"FOUND": "found", "NOT FOUND": "not_found", "MISMATCH": "mismatch",
+                        "UNCHECKED": "unchecked"}[verdict],
+                title_match=facts.get("title_match", "not_checked"), publication=published,
+                detail=facts.get("detail"),
+                gaps={} if ident != value else {"normalized": "not_requested"})
+    rec.page("identifier", len(inputs))
+
+
 def _verify(args):
     ctl = tools_catalog.controller()
     known = {c["id"] for c in ctl.collections} if ctl is not None else None
     ids = extract_ids(args.get("text") or "", known)
+    extracted = {key: list(values) for key, values in ids.items()}
     for key in ("dois", "genes", "collections", "assemblies"):
         given = [str(x).strip() for x in (args.get(key) or [])]
         ids[key] = _ordered(ids[key] + ([_bare_doi(d) for d in given] if key == "dois"
                                         else given))
-    claimed = {_bare_doi(str(c.get("doi", ""))).lower(): str(c.get("title", ""))
-               for c in (args.get("citations") or []) if isinstance(c, dict)}
+    uncited, claimed = set(ids["dois"]), {}         # DOI -> every title it is cited under
+    for c in args.get("citations") or []:
+        if isinstance(c, dict):
+            titles = claimed.setdefault(_bare_doi(str(c.get("doi") or "")).lower(), [])
+            if str(c.get("title") or "") not in titles:
+                titles.append(str(c.get("title") or ""))
     ids["dois"] = _ordered(ids["dois"] + [d for d in claimed if d])
     total = sum(len(v) for v in ids.values())
     if not total:
@@ -252,10 +325,28 @@ def _verify(args):
     if total > MAX_IDS:
         return fail(f"{total} identifiers is more than one call checks ({MAX_IDS}); split "
                     "the draft.")
-    results = ([verify_doi(d, claimed.get(d, "")) for d in ids["dois"]]
-               + [verify_gene(g) for g in ids["genes"]]
-               + [verify_collection(c) for c in ids["collections"]]
-               + [verify_assembly(a) for a in ids["assemblies"]])
+    findings, results = {}, []
+
+    def run(kind, ident, verifier, title="", show=True):
+        facts = {}
+        verdict, line = verifier(ident, title, facts) if kind == "doi" else \
+            verifier(ident, facts)
+        findings[kind, ident, title] = (verdict, facts)
+        if show:
+            results.append((verdict, line))
+
+    for d in ids["dois"]:
+        titles = claimed.get(d) or [""]
+        for title in titles:
+            run("doi", d, verify_doi, title)
+        if "" not in titles and d in uncited:       # also given without a title
+            run("doi", d, verify_doi, show=False)
+    for kind, key, verifier in (("gene", "genes", verify_gene),
+                                ("collection", "collections", verify_collection),
+                                ("assembly", "assemblies", verify_assembly)):
+        for ident in ids[key]:
+            run(kind, ident, verifier)
+    _project_checks(args, extracted, findings)
     lines = [line for _verdict, line in results]
     tally = {}
     for verdict, _line in results:

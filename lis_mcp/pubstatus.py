@@ -105,6 +105,7 @@ def check_doi(doi: str) -> dict:
     """One DOI against Crossref, cached for a day. Failures are never cached."""
     doi = (doi or "").strip().lower()
     now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))   # kept with the answer
     with _LOCK:
         hit = _CACHE.get(doi)
         if hit and now - hit[0] < _TTL_SECONDS:
@@ -117,11 +118,11 @@ def check_doi(doi: str) -> dict:
         if e.code == 404:
             registered = doi_registered(doi)
             if registered is None:
-                return {"status": "unknown", "notices": [],
+                return {"status": "unknown", "notices": [], "proxy": True,
                         "error": "Crossref has no record, and doi.org could not be reached "
                                  "to check whether the DOI exists at all"}
             result = {"status": "non_crossref" if registered else "not_found",
-                      "notices": [], "checked": "doi.org"}
+                      "notices": [], "checked": "doi.org", "at": stamp}
             with _LOCK:
                 _CACHE[doi] = (now, result)
             return result
@@ -129,6 +130,7 @@ def check_doi(doi: str) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"status": "unknown", "notices": [], "error": f"{type(e).__name__}: {e}"}
     result = from_crossref(item)
+    result["at"] = stamp
     result["title"] = ((item.get("title") or [""])[0] or "").strip()
     with _LOCK:
         _CACHE[doi] = (now, result)
