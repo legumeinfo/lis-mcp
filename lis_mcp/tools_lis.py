@@ -49,11 +49,12 @@ import re
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-from . import toolsets
+from . import packets, records, toolsets
 from .net import _get_bytes, _validate_url
+from .packets import attempt, projection
 from .results import MAX_CHARS, _cap, count_phrase, fail
 from .tool import Tool
-from .tools_catalog import (_survey, catalog_stamp, catalog_unavailable, controller,
+from .tools_catalog import (_project_unknown, _survey, catalog_stamp, catalog_unavailable, controller,
                             looks_like_gene_name, match_collections, resolve_taxon)
 
 
@@ -137,18 +138,69 @@ def _lookup(spec):
         if len(matches) == 1:
             return matches[0], None
         if not matches:
+            _refuse_collection(spec, ())
             return None, (f"no collection at {path!r} in the catalog. "
                           f"{catalog_stamp(ctl)} Use lis_find to list what exists.")
     else:
         matches, _exact = match_collections(ctl, identifier)
         if not matches:
+            _refuse_collection(spec, ())
             return None, (f"no collection with id {identifier!r} in the catalog. "
                           f"{catalog_stamp(ctl)} Use lis_find to list what exists.")
         if len(matches) == 1:
             return matches[0], None
+    _refuse_collection(spec, matches)
     shown = ", ".join(m["path"] for m in matches[:5])
     return None, (f"{identifier!r} is ambiguous ({len(matches)} matches): {shown}. "
                   "Pass one of these paths.")
+
+
+@projection
+def _refuse_collection(rec, spec, matches):
+    """A collection argument that names none, or several. For lis_files that is the whole
+    question, so it is an answer; for a tool that needed the collection, it is a refusal."""
+    if rec.tool != "lis_files":
+        records.catalog(rec)
+        return rec.refuse(
+            "collection.ambiguous" if matches else "collection.not_found",
+            f"{spec!r} names {len(matches) or 'no'} collection(s) of the catalog"
+            + (": " + ", ".join(m["path"] for m in matches[:5]) if matches else ""))
+    rec.query("collection", collection=spec)
+    rec.resolve(0, spec, [attempt("catalog", "hit" if matches else "miss",
+                                  records.catalog(rec), [m["path"] for m in matches])])
+    rec.page("record", 0)
+
+
+# --- lis_find -------------------------------------------------------------------------
+@projection
+def _project_collections(rec, mode, ctl, found, shown, *, taxon=None, match=None, ctype="",
+                         query="", tried=None, chosen=(), matched=()):
+    """A list of collections: `shown` of all those `found`. `tried` is how a query that is
+    not in any id was read instead, and `matched` the (category, name) it is then."""
+    rec.query(mode, taxon=taxon, type=ctype, query=query,
+              sort="path" if mode == "search" else "scientific_name,id")
+    src = records.catalog(rec)
+    if match is not None:
+        how, names = records.taxon_attempt(rec, match)
+        rec.resolve(0, taxon, [how], names)
+    for how in tried or ():
+        how["source_refs"] = [src]
+    if query:
+        rec.resolve(1, query, tried or [attempt(
+            "id", "hit" if found else "miss", src, [c["path"] for c in shown],
+            "case-insensitive substring of a collection id")],
+            chosen if tried else [c["path"] for c in shown])
+    if matched:
+        rec.add("catalog_match", src, label=query, category=matched[0], identifier=matched[1])
+    for record in shown:
+        records.add_collection(rec, src, record)
+    rec.page("record" if matched else "collection", len(found) + bool(matched))
+
+
+@projection
+def _project_gene_query(rec, query, tool):
+    rec.note("query.not_a_collection", f"{query!r} reads as a gene name or ID, which no "
+             f"collection id contains; {tool} resolves those.", "info")
 
 
 # --- lis_find -------------------------------------------------------------------------
@@ -180,12 +232,14 @@ def _find(args) -> str:
         # common name). An unrecognised NAME is reported as such, never as absent data.
         match = resolve_taxon(taxon, ctl)
         if not match.ok:
+            _project_unknown(taxon, match)
             return f"{match.problem()}\n{catalog_stamp(ctl)}"
         genus, species, note = match.genus, match.species, match.note()
+    asked = {"taxon": taxon, "match": match if taxon else None}
     if raw_query:
-        out = _search(ctl, genus, species, ctype, raw_query, limit)
+        out = _search(ctl, genus, species, ctype, raw_query, limit, asked)
     elif ctype:
-        out = _collections_of(ctl, genus, species, ctype, limit)
+        out = _collections_of(ctl, genus, species, ctype, limit, asked)
     else:
         return _taxon_summary(ctl, genus, species, taxon)
     return f"{note}\n{out}" if note else out
@@ -220,7 +274,7 @@ def _taxon_summary(ctl, genus, species, taxon) -> str:
     return _cap(out + ("\n\n" + "\n".join(extra) if extra else ""))
 
 
-def _collections_of(ctl, genus, species, ctype, limit) -> str:
+def _collections_of(ctl, genus, species, ctype, limit, asked=None) -> str:
     """Collections of one type, in a species, a genus or the whole catalog."""
     stamp = catalog_stamp(ctl)
     scoped = [c for c in ctl.collections
@@ -228,15 +282,18 @@ def _collections_of(ctl, genus, species, ctype, limit) -> str:
               and (not species or c["species"] == species)]
     scope = " ".join(x for x in (genus, species) if x)
     if genus and not scoped:
+        _project_collections("collections", ctl, [], [], ctype=ctype, **asked or {})
         return f"no collections for {scope!r} in the catalog. {stamp}"
     colls = [c for c in scoped if c["type"] == ctype]
     base = "/".join(x for x in (genus, species, ctype) if x)
     if not colls:
+        _project_collections("collections", ctl, [], [], ctype=ctype, **asked or {})
         types = sorted({c["type"] for c in scoped})
         return (f"no collections under {base}. Available types"
                 + (f" for {scope}" if scope else "") + ": " + ", ".join(types)
                 + f"\n{stamp}")
     shown = sorted(colls, key=lambda c: (c["genus"], c["species"], c["id"]))[:limit]
+    _project_collections("collections", ctl, colls, shown, ctype=ctype, **asked or {})
     lines = [f"{count_phrase(len(shown), len(colls), 'collection(s)')} under {base}"
              + ("" if species else ", across species") + ":"]
     for record in shown:
@@ -273,7 +330,7 @@ def _collection_lines(record, with_taxon=False):
 _GENE_LIKE_RE = re.compile(r"\d[gG]\d{3,}")
 
 
-def _search(ctl, genus, species, ctype, raw_query, limit) -> str:
+def _search(ctl, genus, species, ctype, raw_query, limit, asked=None) -> str:
     """Collections whose id contains `query`, in whatever scope was given: the whole
     catalog when no taxon was. A query used to be read only after a taxon and a type, so
     a bare collection id came back as the list of genera, and an agent holding a full
@@ -289,9 +346,12 @@ def _search(ctl, genus, species, ctype, raw_query, limit) -> str:
              or "the whole catalog")
     hits = [c for c in scope if query in c["id"].lower()]
     if not hits:
-        return _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where)
+        return _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where,
+                            asked)
     hits.sort(key=lambda c: (c["id"].lower() != query, c["path"]))
     shown = hits[:limit]
+    _project_collections("search", ctl, hits, shown, ctype=ctype, query=raw_query,
+                         **asked or {})
     lines = [f"{count_phrase(len(shown), len(hits), 'collection(s)')} whose id contains "
              f"{query!r}, in {where}:"]
     for record in shown:
@@ -303,13 +363,24 @@ def _search(ctl, genus, species, ctype, raw_query, limit) -> str:
     return _cap("\n".join(lines))
 
 
-def _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where) -> str:
+def _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where,
+                 asked=None) -> str:
     stamp = catalog_stamp(ctl)
+
+    def project(found, shown, method="", candidates=(), matched=()):
+        """What the query was read as instead: `method` and the names it then matched."""
+        tried = [attempt("id", "miss", detail="case-insensitive substring of a collection "
+                                              "id")]
+        if method:
+            tried.append(attempt(method, "hit", candidates=candidates))
+        _project_collections("search", ctl, found, shown, ctype=ctype, query=raw_query,
+                             tried=tried, chosen=candidates, matched=matched, **asked or {})
     miss = (f"no collection id contains {raw_query.lower()!r} in {where} (ids matched as a "
             "case-insensitive substring).")
     ids = {c["id"] for c in scope}
     built = [c for c in match_collections(ctl, raw_query)[0] if c["id"] in ids]
     if built:
+        project(built, built[:limit], "alias", [c["path"] for c in built[:limit]])
         lines = [miss + f" Written as a gene ID carries it, {raw_query!r} names "
                  f"{count_phrase(len(built[:limit]), len(built), 'collection(s)')}:"]
         for record in built[:limit]:
@@ -319,6 +390,7 @@ def _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where) -> 
     as_type = next((t for t in (raw_query.lower(), raw_query.lower() + "s") if t in types), "")
     if as_type and not ctype:
         listed = [c for c in scope if c["type"] == as_type]
+        project(listed, sorted(listed, key=lambda c: c["path"])[:limit], "catalog", [as_type])
         lines = [miss + f" {as_type!r} is a data type; its collections in {where}: "
                  f"{count_phrase(len(listed[:limit]), len(listed), 'collection(s)')}"]
         for record in sorted(listed, key=lambda c: c["path"])[:limit]:
@@ -329,12 +401,19 @@ def _search_miss(ctl, genus, species, ctype, raw_query, limit, scope, where) -> 
         if match.ok:
             sp = "" if match.species == "GENUS" else match.species
             listing = _find_resolved(ctl, match.genus, sp, ctype, limit)
+            held = [c for c in scope if c["genus"] == match.genus
+                    and (not sp or c["species"] == sp)]
+            held = sorted(held, key=lambda c: c["path"]) if sp and ctype else []
+            project(held, held[:limit], "alias", [match.label], ("taxon", match.label))
             return (miss + f" {raw_query!r} names a taxon, {match.genus} {sp}".rstrip()
                     + "; pass it as 'taxon'. Its listing:\n" + listing)
+    project([], [])
     if _GENE_LIKE_RE.search(raw_query) or _QUALIFIED_GENE_RE.match(raw_query):
+        _project_gene_query(raw_query, "lis_gene")
         miss += (" It reads as a gene ID, which no collection id contains: lis_gene "
                  "resolves gene IDs and symbols.")
     elif looks_like_gene_name(raw_query):
+        _project_gene_query(raw_query, "mine_gene_symbol")
         miss += (" It reads as a gene name, which no collection id contains: "
                  "mine_gene_symbol resolves gene names (symbols, locus names, synonyms).")
     return f"{miss} {stamp}"
@@ -496,10 +575,42 @@ def _whole_file_reader(name, record):
     return ""
 
 
+@projection
+def _project_files(rec, spec, record):
+    rec.query("collection", collection=spec, sort="path")
+    src = records.catalog(rec)
+    rec.resolve(0, spec, [attempt("catalog", "hit", src, [record["path"]])], [record["path"]])
+    lineage = controller().lineage(record["id"]) if record.get("derived_from") else {}
+    records.add_collection(rec, src, record, cited=[
+        (e["publication_doi"], e["id"]) for e in lineage.get("chain") or []
+        if e.get("publication_doi") and e["id"] != record["id"]])
+    files, status = record.get("files", []), record.get("index_status", "unknown")
+    if status == "unknown" or not files:
+        rec.partial = True
+        rec.note("files.unlisted", "this collection publishes no CHECKSUM and its type has no "
+                 "documented file names, so its files cannot be listed. That is missing "
+                 "metadata, not an empty collection.", source=src)
+        return rec.page("record", None, end="unknown")
+    listing = {"known": "checksum", "verified": "verified"}.get(status, "inferred")
+    if listing == "inferred":
+        rec.note("files.predicted", "the file names follow the Data Store's naming convention "
+                 "and were not confirmed: one may not exist.", source=src)
+    for entry in sorted(files, key=lambda f: f["n"]):
+        name, indexes = entry["n"], entry.get("i") or []
+        unknown = not indexes and entry.get("i_unknown")
+        rec.add("file", src, locator=f"{record['path']}/{name}", collection=record["id"],
+                path=name, url=_file_url(record, name), role=entry.get("description"),
+                listing=listing, index_paths=[name + suffix for suffix in indexes],
+                random_access=None if unknown else bool(_access_for(entry)[0]),
+                gaps={"index_paths": "unknown"} if unknown else None)
+    rec.page("record", 1 + len(files))
+
+
 def _files(args) -> str:
     record, err = _lookup(args.get("collection"))
     if record is None:
         return err
+    _project_files(args["collection"], record)
     ctl = controller()
     data = record.get("files", [])
 
@@ -601,6 +712,7 @@ def _annotation_for_gene(gene, collection):
                 and record.get("scientific_name_abbrev") == abbrev
                 and record["id"].startswith(stem + ".")):
             return record, None
+    _refuse_collection(f"{abbrev}.{stem}", ())
     return None, (f"no annotation collection {stem}.* for {abbrev!r} in the catalog. "
                   f"{catalog_stamp(ctl)}")
 
@@ -614,6 +726,37 @@ def _fetch_gz_text(url, limit=BED_MAX_BYTES):
         return text, None
     except Exception as e:  # noqa: BLE001
         return None, f"{type(e).__name__}: {e}"
+
+
+class _Synonyms(dict):
+    """old ID (lower case) -> current ID, the first the file gives; `every` lists all."""
+    def __init__(self):
+        super().__init__()
+        self._more = {}
+
+    def note(self, old, current):
+        if self.setdefault(old, current) != current:
+            self._more.setdefault(old, [])
+            if current not in self._more[old]:
+                self._more[old].append(current)
+
+    def every(self, old):
+        old = old.lower()
+        return [self[old], *self._more.get(old, ())] if old in self else []
+
+
+class _Routes(list):
+    """The routes one gene name was tried by. Each entry is the (status, what, outcome) a
+    miss is reported with; `tried` holds the same as (method, state, source, candidates,
+    detail), a source being "catalog" or a data file's name."""
+    def __init__(self):
+        super().__init__()
+        self.tried = []
+
+    def add(self, method, state, source, candidates=(), detail="", line=None):
+        self.tried.append((method, state, source, list(candidates), detail))
+        if line:
+            self.append(line)
 
 
 def _synonyms(record):
@@ -630,17 +773,17 @@ def _synonyms(record):
     name = next((f["n"] for f in record.get("files", [])
                  if f["n"].endswith(_SYNONYM_SUFFIXES)), None)
     if not name:
-        return {}, "absent", ""
+        return _Synonyms(), "absent", ""
     text, err = _fetch_gz_text(_file_url(record, name))
     if err:
-        return {}, f"failed: {err}", name
-    index = {}
+        return _Synonyms(), f"failed: {err}", name
+    index = _Synonyms()
     for line in text.splitlines():
         if line.startswith("#"):
             continue
         parts = line.split("\t")
         if len(parts) >= 2 and parts[0].strip() and parts[1].strip():
-            index.setdefault(parts[1].strip().lower(), parts[0].strip())
+            index.note(parts[1].strip().lower(), parts[0].strip())
     return index, "ok", name
 
 
@@ -673,20 +816,30 @@ def _resolve_in_annotation(gene, record, bed):
     `incomplete` is True when a route that could have matched was not checked, in which
     case a miss must not be reported as a definitive absence.
     """
-    routes = []
+    routes = _Routes()
+    models = _bed_name(record)
+
+    def genes(rows):
+        return list(dict.fromkeys(r[5] or r[4].rsplit(".", 1)[0] for r in rows))
+
     hits = _bed_hits(bed, gene)
     if hits:
+        routes.add("id", "hit", models, genes(hits))
         return hits, gene, "", routes, False
-    routes.append(("checked", "exact gene/mRNA ID in the gene models BED", "no match"))
+    routes.add("id", "miss", models, line=(
+        "checked", "exact gene/mRNA ID in the gene models BED", "no match"))
 
     bare = _GENE_PREFIX_RE.sub("", gene)
     matches = _unprefixed_matches(bed, bare)
     if len(matches) == 1:
         found = _bed_hits(bed, matches[0])
+        routes.add("unprefixed", "hit", models, genes(found))
         return (found, matches[0], f"{gene!r} is {matches[0]} without its "
                 f"'{matches[0].split('.', 1)[0]}.' prefix, as the genus mines spell it",
                 routes, False)
-    routes.append(("checked", "the name without a prefix such as 'Arahy.' (the genus "
+    routes.add("unprefixed", "hit" if matches else "miss", models, matches,
+               "the name fits several genes" if matches else "", (
+                   "checked", "the name without a prefix such as 'Arahy.' (the genus "
                    "mines' spelling)",
                    f"ambiguous: {len(matches)} genes, {', '.join(matches[:3])}"
                    if matches else "no match"))
@@ -694,35 +847,50 @@ def _resolve_in_annotation(gene, record, bed):
     ctl = controller()
     entries = ctl.resolve_symbol(gene, record.get("scientific_name_abbrev", "")) if ctl else []
     if not entries:
-        routes.append(("checked", "curated symbols (catalog)", "no match"))
+        routes.add("symbol", "miss", "catalog", line=(
+            "checked", "curated symbols (catalog)", "no match"))
     for entry in entries:
         found = _bed_hits(bed, entry["gene"])
         if found:
+            routes.add("symbol", "hit", "catalog", genes(found))
             return found, entry["gene"], _symbol_note(gene, entry), routes, False
-        routes.append(("checked", "curated symbols (catalog)",
-                       f"{gene!r} is the symbol for {entry['gene']}, which is not in this "
-                       "annotation" + _home_annotation(entry["gene"], record)))
+        other = (f"{gene!r} is the symbol for {entry['gene']}, which is not in this "
+                 "annotation")
+        routes.add("symbol", "miss", "catalog", detail=other, line=(
+            "checked", "curated symbols (catalog)",
+            other + _home_annotation(entry["gene"], record)))
 
     index, status, name = _synonyms(record)
     if status == "absent":
-        routes.append(("unavailable", "superseded IDs",
-                       "this collection publishes no synonym file"))
+        absent = "this collection publishes no synonym file"
+        routes.add("synonym", "miss", "catalog", detail=absent,
+                   line=("unavailable", "superseded IDs", absent))
         return [], gene, "", routes, False
     if status != "ok":
-        routes.append(("NOT CHECKED", "superseded IDs",
-                       f"the synonym file {name} could not be read ({status[len('failed: '):]})"))
+        routes.add("synonym", "failed", name, detail="the synonym file was not read", line=(
+            "NOT CHECKED", "superseded IDs",
+            f"the synonym file {name} could not be read ({status[len('failed: '):]})"))
         return [], gene, "", routes, True
     current = index.get(gene.lower())
     if current:
         found = _bed_hits(bed, current)
         if found:
+            every = genes(sum((_bed_hits(bed, c) for c in index.every(gene)), []))
+            routes.add("synonym", "hit", name, every)
             return (found, current, f"superseded ID {gene!r} -> {current} via the "
                     f"collection's synonym file ({name})", routes, False)
-        routes.append(("checked", f"superseded IDs (synonym file {name})",
-                       f"maps to {current}, which is not in this annotation"))
+        gone = f"maps to {current}, which is not in this annotation"
+        routes.add("synonym", "miss", name, detail=gone,
+                   line=("checked", f"superseded IDs (synonym file {name})", gone))
     else:
-        routes.append(("checked", f"superseded IDs (synonym file {name})", "no match"))
+        routes.add("synonym", "miss", name,
+                   line=("checked", f"superseded IDs (synonym file {name})", "no match"))
     return [], gene, "", routes, False
+
+
+def _bed_name(record):
+    return next((f["n"] for f in record.get("files", [])
+                 if f["n"].endswith(".gene_models_main.bed.gz")), "")
 
 
 def _unprefixed_matches(bed, bare):
@@ -898,6 +1066,8 @@ def _neighbour_lines(record, gff, bed, contig, gene_id):
             notes[gene] = (span, note)
     else:
         err = "no indexed gene_models_main.gff3 is published"
+    _project_neighbours(record, contig, gene_id, gff, notes, err,
+                        [("lower", list(reversed(before))), ("higher", after)])
     lines = [f"  neighbours: the {len(before)} gene(s) before and {len(after)} after it on "
              f"{contig}, by coding start (locus | description):"]
     for offset, (gene, lo, hi, strand) in [(i - len(before), g) for i, g in enumerate(before)] + \
@@ -916,6 +1086,154 @@ def _neighbour_lines(record, gff, bed, contig, gene_id):
     return lines
 
 
+@projection
+def _project_neighbours(rec, record, contig, gene_id, gff, notes, err, sides):
+    """The neighbours, onto the gene record just added (nearest first on each side)."""
+    gene = next(r for r in rec.records if r["gene_id"] == records.qualify(record, gene_id))
+    bed_src = records.datafile(rec, record, _bed_name(record))
+    gff_src = records.datafile(rec, record, gff, err) if gff else None
+    for side, genes in sides:
+        for ordinal, (name, lo, hi, strand) in enumerate(genes, 1):
+            span, note = notes.get(name, (None, ""))
+            at, src = ((span[0], span[1]), gff_src) if span else ((lo, hi), bed_src)
+            gene["source_refs"] = list(dict.fromkeys(gene["source_refs"] + [src]))
+            gene["neighbors"].append({
+                "gene_id": records.qualify(record, name), "side": side, "ordinal": ordinal,
+                "location": packets.interval(
+                    "reported", assembly=gene["assembly"], contig=contig, start=at[0],
+                    end=at[1], strand=span[2] if span else strand, sources=[src]),
+                "location_basis": "gene_span" if span else "coding_extent",
+                "description": packets.text(note)})
+    gene["field_gaps"] = [g for g in gene["field_gaps"] if g["field"] != "/neighbors"]
+    if err:
+        rec.partial = True
+        rec.note("neighbors.descriptions_unread", "the neighbours' descriptions and gene spans "
+                 "were not read.", source=gff_src, record=gene["ref"], retryable=bool(gff))
+
+
+_DESCRIPTION_BASIS = "automated description, usually transferred from a homolog (GFF3 Note)"
+
+
+def _project_gene_record(rec, record, gene_id, contig, coding, span, note, why, refs, *,
+                         models=(), mrnas=(), **more):
+    """One `gene` record. `coding` and `span` are (start, end, strand); `span` is None when
+    the GFF3 gave none, and `why` is then "unavailable" (not read) or "missing" (no row).
+    `refs` holds the references of the BED and, when it was read, the GFF3."""
+    who = records.gene_in(record, gene_id)
+    bed_src, gff_src = refs
+    sources = [bed_src] + ([gff_src] if span else [])
+
+    def interval(at, src):
+        return packets.interval("reported", assembly=who["assembly"], contig=contig,
+                                start=at[0], end=at[1], strand=at[2], sources=[src])
+
+    gaps = {}
+    if not span:
+        failed = "failed" if why == "unavailable" else "not_available"
+        gaps = {"gene_span": failed, "description": failed, "description_basis": failed}
+    origins = [(bed_src, f"{contig} {gene_id}", ["coding_extent", "models"])]
+    if span:
+        origins.append((gff_src, f"gene ID={gene_id}", ["gene_span"] + (
+            ["description"] if note else [])))
+    for link in more.get("links") or ():
+        sources += link["source_refs"]
+    return rec.add(
+        "gene", sources + more.pop("sources", []), origins=origins,
+        gaps={**gaps, **more.pop("gaps", {})}, **who,
+        cultivar=records._joined(record.get("genotype")), coding_extent=interval(coding, bed_src),
+        gene_span=interval(span, gff_src) if span else packets.interval(why),
+        models=[{"id": m, "kind": "transcript", "annotation": record["id"]} for m in models],
+        description=note or None, description_basis=_DESCRIPTION_BASIS if note else None,
+        citations=packets.cite("doi", record.get("publication_doi"), "annotation"), **more)
+
+
+@projection
+def _project_gene(rec, gene, record, routes, hits, gff, span, note, span_err, incomplete):
+    """lis_gene on one gene: its record, or how each route missed."""
+    rec.query("gene", gene=gene, collection=record["id"], sort="stable_id")
+    refs = {"catalog": records.catalog(rec)}
+    for name in dict.fromkeys(t[2] for t in routes.tried if t[2] != "catalog"):
+        refs[name] = records.datafile(rec, record, name, "it could not be read" if any(
+            t[2] == name and t[1] == "failed" for t in routes.tried) else "")
+    tried = [attempt(method, state, refs[src], [records.qualify(record, c) for c in found],
+                     detail) for method, state, src, found, detail in routes.tried]
+    if not hits:
+        rec.resolve(0, gene, tried)
+        return rec.page("gene", 0)
+    gene_id = hits[0][5] or hits[0][4].rsplit(".", 1)[0]
+    full = records.qualify(record, gene_id)
+    rec.resolve(0, gene, tried, [full])
+    if len(tried[-1]["candidates"]) > 1:
+        rec.note("identity.multiple_candidates", f"{gene} fits several genes; {full} was "
+                 "taken, and the resolution lists them all.")
+    bed_src = refs[_bed_name(record)]
+    gff_src = records.datafile(rec, record, gff, "" if span or not span_err else span_err) \
+        if gff else None
+    links = [] if tried[-1]["method"] == "id" else [{
+        "source_id": gene, "target_id": full, "method": tried[-1]["method"], "basis": None,
+        "source_refs": tried[-1]["source_refs"]}]
+    names, access = sorted({h[4] for h in hits}), []
+    lo, hi = min(h[1] for h in hits), max(h[2] for h in hits)
+    for role, suffix in (("protein", ".protein_primary.faa.gz"), ("cds", ".cds_primary.fna.gz")):
+        entry = next((f for f in record["files"] if f["n"].endswith(suffix)
+                      and ".fai" in (f.get("i") or [])), None)
+        if entry:
+            access.append({"role": role, "url": _file_url(record, entry["n"]),
+                           "region": names[0]})
+    if gff:
+        at = span or (lo, hi)
+        access.append({"role": "models", "url": _file_url(record, gff),
+                       "region": f"{hits[0][0]}:{at[0]}-{at[1]}"})
+    _project_gene_record(
+        rec, record, gene_id, hits[0][0], (lo, hi, hits[0][3]), span, note,
+        "unavailable" if span_err else "missing", (bed_src, gff_src), models=names,
+        links=links, access=access, gaps={"protein_length": "not_requested",
+                                          "protein_length_basis": "not_requested"})
+    if not span:
+        rec.partial = True
+        rec.note("gene_span.unavailable", "no gene span: the GFF3 " + (
+            "could not be read" if gff and span_err else "is not published with an index"
+            if span_err else "has no row for this gene") + ". The coding extent excludes the "
+            "UTRs.", source=gff_src, retryable=bool(gff and span_err))
+    rec.page("gene", 1)
+
+
+@projection
+def _project_gene_list(rec, sel, selector, genes, spans, unread, gff, gff_err, protein, rule,
+                       lengths):
+    """lis_gene over a selector: the genes the reply shows, of all it selected."""
+    from . import genes as G
+
+    refs = G.record_selection(rec, sel, selector)
+    record = sel.record
+    bed_src = refs[G._bed_name(record)]
+    gff_src = records.datafile(rec, record, gff, gff_err) if gff and genes else None
+    pep_src = None
+    if protein and genes:
+        pep_src = records.datafile(rec, record, protein, "" if any(
+            isinstance(v, int) for v in lengths.values()) or not gff_err else gff_err)
+    for gene in genes:
+        span, note = spans.get(gene.id, (None, ""))
+        length = lengths.get(gene.id)
+        known = isinstance(length, int)
+        _project_gene_record(
+            rec, record, gene.id, gene.contig, (gene.start, gene.end, gene.strand), span, note,
+            "unavailable" if gff_err or gene.id in unread else "missing", (bed_src, gff_src),
+            models=gene.models, links=G.links_to(sel, refs, gene.id),
+            sources=[pep_src] if known else [], protein_length=length if known else None,
+            protein_length_basis=f"{'primary' if rule == 'present' else 'longest'} model"
+            if known else None,
+            gaps={} if known else dict.fromkeys(
+                ("protein_length", "protein_length_basis"),
+                "failed" if length == "failed" else "not_available"))
+    if genes and (gff_err or unread):
+        rec.partial = True
+        rec.note("gene_span.unavailable", "gene spans and descriptions were not read for "
+                 f"{len(genes) if gff_err else len(unread & {g.id for g in genes})} gene(s); "
+                 "their coding extents exclude the UTRs.", source=gff_src, retryable=bool(gff))
+    rec.page("gene", sel.total, sel.offset, pageable=True)
+
+
 def _short_description(note):
     """A Note's first clause (the product name), without its InterPro and GO lists."""
     head = note.split("; ")[0].strip()
@@ -931,6 +1249,7 @@ def _gene_list(selector) -> str:
         return sel.error
     offset = int(selector.get("offset") or 0)
     if not sel.genes:
+        _project_gene_list(sel, selector, [], {}, set(), None, "", None, "", {})
         return sel.summary(offset)
     record = sel.record
     gff = _indexed_gff(record)
@@ -955,7 +1274,7 @@ def _gene_list(selector) -> str:
         span, _mrnas, note = _parse_gene(rows, gene.id)
         if span:
             found[gene.id] = (span, note)
-    lengths = {}
+    lengths, all_genes = {}, sel.genes
     for gene, item in zip(sel.genes, pick_results):
         lengths[gene.id] = ("NOT CHECKED" if item.get("error") else
                             f"{item['length']} aa" if item.get("length") else
@@ -1008,7 +1327,18 @@ def _gene_list(selector) -> str:
             break
         keep, used = keep + 1, used + len(row) + 1
     sel.genes = sel.genes[:keep]
+    _project_gene_list(
+        sel, selector, sel.genes, found, unread, gff, gff_err, protein, rule,
+        {gene.id: "failed" if item.get("error") else item.get("length")
+         for gene, item in zip(all_genes, pick_results)} if pick_results else
+        dict.fromkeys((g.id for g in sel.genes), "failed" if protein else None))
     return _cap("\n".join([sel.summary(offset), columns] + rows[:keep] + notes))
+
+
+@projection
+def _refuse_unlisted(rec, record):
+    rec.refuse("collection.files_unlisted", f"{record['id']} publishes no CHECKSUM, so its "
+               "gene models cannot be located.")
 
 
 def _gene(args) -> str:
@@ -1030,6 +1360,7 @@ def _gene(args) -> str:
     ctl = controller()
 
     if record.get("index_status") != "known":
+        _refuse_unlisted(record)
         return (f"{record['id']} publishes no CHECKSUM, so the catalog has no file list "
                 f"for it and cannot locate its gene models. {catalog_stamp(ctl)}")
     by_name = {f["n"]: f for f in record.get("files", [])}
@@ -1046,6 +1377,7 @@ def _gene(args) -> str:
 
     hits, label, provenance, routes, incomplete = _resolve_in_annotation(gene, record, bed)
     if not hits:
+        _project_gene(gene, record, routes, [], None, None, "", "", incomplete)
         head = (f"no match for {gene!r} in {record['id']}"
                 + (" — INCOMPLETE SEARCH (see NOT CHECKED below)." if incomplete else "."))
         lines = [head] + [f"  {status:<11} {what}: {outcome}"
@@ -1075,6 +1407,7 @@ def _gene(args) -> str:
     span, mrnas, note, span_err = (
         _gene_span(record, gff, contig, start, end, gene_id) if gff
         else (None, [], "", "no indexed gene_models_main.gff3 is published"))
+    _project_gene(gene, record, routes, hits, gff, span, note, span_err, incomplete)
     lines = [f"{label} in {record['id']}"
              + (f"\n  resolved from: {provenance}" if provenance else "")]
     if span:
@@ -1179,12 +1512,86 @@ def _taxon_genomes(ctl, match):
     return genomes
 
 
+@projection
+def _project_assemblies(rec, spec, match, genomes):
+    """lis_synteny given a taxon: its assemblies with any pairwise file."""
+    rec.query("assemblies", genome=spec, sort="assembly")
+    src = records.catalog(rec)
+    if not match.ok:
+        records.unknown_taxon(rec, match, "assembly")
+        return
+    tried, names = records.taxon_attempt(rec, match)
+    rec.resolve(0, spec, [tried], names)
+    for genome in sorted(genomes):
+        rec.add("assembly", src, assembly=genome, partner_count=len(genomes[genome]))
+    rec.page("assembly", len(genomes))
+
+
+@projection
+def _project_partners(rec, args, genome, pairs, why=""):
+    """lis_synteny without a partner or region: one row per published pair file. `why`
+    says what an empty list means."""
+    rec.query("partners", genome=genome, gene=args.get("gene"), partner=args.get("partner"),
+              region=args.get("region"), sort="partner,path")
+    src = records.catalog(rec)
+    for pair in sorted(pairs, key=lambda p: (p["b"], p["file"])):
+        rec.add("partner", src, locator=records.stored_path(pair["url"]), assembly=genome, partner=pair["b"],
+                method=pair["kind"], epoch=pair.get("epoch"), collection=pair["collection"],
+                path=records.stored_path(pair["url"]), indexed=bool(pair.get("i")),
+                stored_under="self" if pair.get("self") else
+                "partner" if pair["direction"] == "query" else "requested")
+    if why:
+        rec.note("synteny.none_published", why)
+    rec.page("pair file", len(pairs))
+
+
+@projection
+def _project_blocks(rec, args, genome, read, unread, dropped):
+    """lis_synteny's blocks. `read` is [(pair, blocks, total, unparsed, error)]."""
+    rec.query("blocks", genome=genome, gene=args.get("gene"), partner=args.get("partner"),
+              region=args.get("region"), sort="partner,file_order")
+    records.catalog(rec)
+    known, total = True, 0
+    for pair, blocks, found, unparsed, error in read:
+        src = records.stored(rec, pair["url"], error)
+        if error:
+            known = False
+            continue
+        total += found
+        if unparsed:
+            rec.partial = True
+            rec.note("rows.unparsed", f"{unparsed} row(s) of the file for {pair['b']} could "
+                     "not be read as blocks and are left out.", source=src)
+        for block in blocks:
+            sides = {name: {"assembly": side, "contig": at[0], "start": at[1], "end": at[2],
+                            "strand": "unknown", "convention": "one_based_closed",
+                            "source_refs": [src]}
+                     for name, side, at in (("left", genome, block["left"]),
+                                            ("right", pair["b"], block["right"]))}
+            rec.add("block", src, locator=f"{block['a']} {block['b']}", **sides,
+                    orientation=packets.strand(block["strand"]), method="DAGchainer",
+                    score=packets.quantity(block["score"] if block["score"] != "." else None),
+                    median_ks=packets.quantity(block["ks"], "Ks"), epoch=pair.get("epoch"),
+                    reoriented=pair["direction"] == "query", collection=pair["collection"],
+                    path=records.stored_path(pair["url"]))
+    if unread:
+        rec.partial, known = True, False
+        rec.note("partners.not_read", f"{len(unread)} partner file(s) were not read, so their "
+                 "blocks are unknown: " + ", ".join(p["b"] for p in unread) + ".")
+    if dropped:
+        rec.note("pairs.published_twice", f"{len(dropped)} pair(s) are published under both "
+                 "assemblies; one file of each was read.", "info")
+    rec.page("block", total if known else None,
+             end=None if known else "unknown")
+
+
 def _synteny_for_taxon(ctl, spec, match):
     """lis_synteny given a taxon instead of an assembly: which of its assemblies have
     synteny or alignment data, and with how many partners. From the catalog alone."""
     species = "" if match.species in ("", "GENUS") else match.species
     label = f"{match.genus} {species}".strip()
     genomes = _taxon_genomes(ctl, match)
+    _project_assemblies(spec, match, genomes)
     if not genomes:
         return (f"no assembly of {label} appears in any synteny or alignment file in the "
                 f"catalog. This is a gap in the store, not a lookup failure. {catalog_stamp(ctl)}")
@@ -1261,6 +1668,7 @@ def _parse_blocks(text, region_contig, lo, hi, cap, swap=False):
         blocks.append({
             "a": f"{a[0]}:{a[1]}-{a[2]}",
             "b": f"{b[0]}:{b[1]}-{b[2]}",
+            "left": a, "right": b,
             "strand": fields[6],
             "score": fields[5],
             "ks": match.group("ks"),
@@ -1317,10 +1725,13 @@ def _synteny(args) -> str:
 
     pairs = ctl.pairwise(genome=genome)
     if not pairs:
+        _project_partners(args, genome, [], "no published file pairs this assembly with "
+                          "another: a gap in the store, or not an assembly it holds.")
         return _no_synteny_message(ctl, genome)
 
     # No partner and no region: orient the caller. Answered from the catalog alone.
     if not partner and not region:
+        _project_partners(args, genome, pairs)
         by_partner = {}
         for pair in pairs:
             by_partner.setdefault(pair["b"], []).append(pair)
@@ -1349,9 +1760,13 @@ def _synteny(args) -> str:
                       if p["b"] == wanted or p["b"].startswith(wanted + ".")]
         if not candidates:
             others = sorted({p["b"] for p in pairs})
+            _project_partners(args, genome, [], "no synteny file pairs these assemblies. "
+                              "Partners: " + ", ".join(others) + ".")
             return (f"no synteny file pairs {genome} with {partner!r}. "
                     f"Partners: {', '.join(others)}. {catalog_stamp(ctl)}")
     if not candidates:
+        _project_partners(args, genome, [], "this assembly has alignment files but no synteny "
+                          "blocks.")
         return (f"{genome} has alignment files but no synteny blocks. "
                 f"{catalog_stamp(ctl)}")
 
@@ -1379,15 +1794,17 @@ def _synteny(args) -> str:
         out.append("NOT READ (max_partners reached): "
                    + ", ".join(p["b"] for p in unread)
                    + " — raise max_partners or pass partner=... for these.")
-    failures = 0
+    failures, read = 0, []
     for pair, (text, err) in zip(to_read, texts):
         if err:
             failures += 1
+            read.append((pair, [], 0, 0, err))
             out.append(f"\n  {pair['b']}: COULD NOT READ {pair['file']} ({err}) — "
                        "blocks for this partner are unknown, not absent")
             continue
         swap = pair["direction"] == "query"
         blocks, total, unparsed = _parse_blocks(text, contig, lo, hi, cap, swap=swap)
+        read.append((pair, blocks, total, unparsed, ""))
         header = f"\n  {genome} x {pair['b']}"
         if pair.get("epoch"):
             header += f" ({pair['epoch']})"
@@ -1409,6 +1826,7 @@ def _synteny(args) -> str:
                        f"({block['strand']}) score={block['score']}{ks}")
         out.append(f"    source: {pair['collection']}")
     out.append(f"\n{catalog_stamp(ctl)}")
+    _project_blocks(args, genome, read, unread, dropped)
     if failures and failures == len(to_read):
         return fail(f"could not read any synteny file for {genome} "
                     f"({failures} attempted).\n" + "\n".join(out))

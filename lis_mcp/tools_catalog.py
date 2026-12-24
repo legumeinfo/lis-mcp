@@ -57,6 +57,7 @@ import threading
 from dataclasses import dataclass, field
 
 from . import catalog_source
+from .packets import projection
 from .results import _cap
 
 # A pinned catalog is operator configuration, so it comes from the environment and is
@@ -442,6 +443,7 @@ def _survey(args) -> str:
     if taxon:
         match = resolve_taxon(taxon, ctl)
         if not match.ok:
+            _project_unknown(taxon, match)
             return _cap(f"{catalog_stamp(ctl)}\n\n{match.problem()}")
         genus, species, note = match.genus, match.species, match.note()
     needs = [t.strip() for t in (args.get("needs") or []) if str(t).strip()]
@@ -455,12 +457,14 @@ def _survey(args) -> str:
         known_types = {c["type"] for c in ctl.collections} | set(_TYPE_GLOSS)
         unknown = [t for t in needs if t not in known_types]
         if unknown:
+            _project_needs(needs, None, unknown)
             return _cap("\n".join(lines + [
                 f"\nunknown data type(s): {', '.join(map(repr, unknown))}. "
                 f"Valid types: {', '.join(sorted(known_types))}."]))
         # The co-availability question. A crawl cannot answer it: it requires
         # knowing the whole store at once, and absence has no URL to follow.
         matches = ctl.species_with(needs)
+        _project_needs(needs, matches)
         lines.append(
             f"\n{len(matches)} species hold ALL of: {', '.join(needs)}"
         )
@@ -479,6 +483,7 @@ def _survey(args) -> str:
         counts = {}
         for coll in ctl.collections:
             counts[coll["genus"]] = counts.get(coll["genus"], 0) + 1
+        _project_map(ctl)
         return _cap(catalog_map()
                     + f"\n{len(counts)} genera, {len(ctl.collections)} collections. Pass "
                       "'taxon' for one species or genus (with its synteny partners), "
@@ -486,6 +491,7 @@ def _survey(args) -> str:
                       "several data types at once.")
 
     types = ctl.list_types(genus=genus, species=species)
+    _project_taxon(ctl, match if taxon else None, taxon, genus, species, types)
     scope = f"{genus} {species}".strip()
     if not types:
         lines.append(f"\nno collections for {scope!r} in the catalog.")
@@ -505,6 +511,92 @@ def _survey(args) -> str:
                 lines.append(f"  {label}: {len(assemblies)} of its assemblies, with "
                              f"{len(partners)} partner assembl{'y' if len(partners) == 1 else 'ies'}")
     return _cap("\n".join(lines))
+
+
+# --- the survey's structured records ---------------------------------------------------
+def _counts(types, unit="collection"):
+    return [{"category": t, "count": n, "unit": unit} for t, n in sorted(types.items())]
+
+
+def _add_inventory(rec, src, ctl, genus, species, types, pairwise, members=()):
+    """One species' or genus's holdings. A type absent from `counts` is a zero."""
+    from . import records
+
+    epithet = "" if species == "GENUS" else species
+    meta = (ctl.document.get("taxa") or {}).get(f"{genus}/{species}" if species else genus)
+    meta = meta if isinstance(meta, dict) else {}
+    scope = f"{genus} {species}".strip()
+    return rec.add(
+        "inventory", src, locator=f"collections of {scope}", scope=scope,
+        taxon=records.taxon(f"{genus} {epithet}", meta.get("taxid")),
+        common_name=meta.get("commonName"), abbreviation=meta.get("abbrev"),
+        counts=_counts(types), pairwise=pairwise, species=list(members))
+
+
+@projection
+def _project_unknown(rec, taxon, match):
+    from . import records
+
+    rec.query("taxon", taxon=taxon)
+    records.unknown_taxon(rec, match, "taxon")
+
+
+@projection
+def _project_map(rec, ctl):
+    from . import records
+
+    rec.query("survey", sort="scientific_name")
+    src, census = records.catalog(rec), {}
+    for c in ctl.collections:
+        types = census.setdefault((c["genus"], c["species"]), {})
+        types[c["type"]] = types.get(c["type"], 0) + 1
+    pairs = _species_pairwise(ctl)
+    for (genus, species), types in sorted(census.items()):
+        _add_inventory(rec, src, ctl, genus, species, types, [
+            {"kind": kind, "assemblies": None, "partners": n}
+            for kind, n in sorted(pairs.get((genus, species), {}).items())])
+    rec.page("species", len(census))
+
+
+@projection
+def _project_needs(rec, needs, matches, unknown=()):
+    from . import records
+
+    rec.query("needs", needs=needs, sort="scientific_name")
+    src = records.catalog(rec)
+    if unknown:
+        return rec.refuse("input.unknown_type", "no such data type: " + ", ".join(unknown))
+    ctl = controller()
+    for row in matches:
+        # A pairwise type is data about both genomes but filed under one, so a species can
+        # hold it with no collection of its own: the count is then 0, and `pairwise` says so.
+        own = ctl.list_types(genus=row["genus"], species=row["species"])
+        kinds = _species_pairwise(ctl).get((row["genus"], row["species"]), {})
+        _add_inventory(rec, src, ctl, row["genus"], row["species"],
+                       {t.lower(): own.get(t.lower(), 0) for t in needs},
+                       [{"kind": k, "assemblies": None, "partners": n}
+                        for k, n in sorted(kinds.items())])
+    rec.page("species", len(matches))
+
+
+@projection
+def _project_taxon(rec, ctl, match, taxon, genus, species, types):
+    from . import records
+
+    rec.query("taxon", taxon=taxon)
+    src = records.catalog(rec)
+    if match is not None:
+        tried, chosen = records.taxon_attempt(rec, match)
+        rec.resolve(0, taxon, [tried], chosen)
+    if types:
+        part = pairwise_participation(ctl, genus, species)
+        _add_inventory(
+            rec, src, ctl, genus, species, types,
+            [{"kind": kind, "assemblies": len(by), "partners": len(set().union(*by.values()))}
+             for kind, by in sorted(part.items())],
+            () if species else sorted({c["species"] for c in ctl.collections
+                                       if c["genus"] == genus}))
+    rec.page("taxon", 1 if types else 0)
 
 
 # --- resident map ---------------------------------------------------------------------

@@ -37,7 +37,8 @@ import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
-from . import config, tools_lis, toolsets
+from . import config, records, tools_lis, toolsets
+from .packets import attempt, projection
 
 from .results import count_phrase
 from .tools_catalog import catalog_stamp, catalog_unavailable, controller
@@ -80,6 +81,14 @@ class Selection:
     mapping: list = field(default_factory=list)  # translation rows
     mapping_title: str = "translation"
     direct: int = 0                 # inputs that matched a gene or model ID outright
+    # The same accounting as typed facts, for structured results. A source is named by its
+    # (system, key); `files` maps a data file's name to the collection it belongs to.
+    inputs: list = field(default_factory=list)     # Input, one per name given, in order
+    links: list = field(default_factory=list)      # Link, source gene -> target gene
+    files: dict = field(default_factory=dict)      # name -> (record, error)
+    services: dict = field(default_factory=dict)   # (system, key) -> error
+    source: dict = None             # the annotation translated from, with translate_to
+    offset: int = 0
 
     def summary(self, offset: int = 0, max_mapping: int = 50) -> str:
         """The selection and its accounting. Inputs that matched an ID outright are
@@ -101,6 +110,29 @@ class Selection:
             lines += [f"    {src} -> {dst or '(none)'}   [{route}]"
                       for src, dst, route in self.mapping[:max_mapping]]
         return "\n".join(lines)
+
+
+@dataclass
+class Input:
+    """What became of one name in `ids` or `ncbi`: every route tried, and the gene taken."""
+    label: str
+    tried: list = field(default_factory=list)   # (method, state, source, candidates, detail)
+    genes: list = field(default_factory=list)   # gene IDs in the selector's annotation
+    refused: bool = False
+
+    def route(self, method, state, source, candidates=(), detail=""):
+        self.tried.append((method, state, source, list(candidates), detail))
+
+
+@dataclass
+class Link:
+    """One route from a source gene to a target gene ("" when it led nowhere)."""
+    source: str
+    target: str
+    method: str
+    state: str
+    basis: str
+    via: tuple = ()                 # the sources the route read
 
 
 # --- the gene-model BED, indexed ------------------------------------------------------
@@ -146,11 +178,13 @@ def bed_index(record):
         else:
             gene.start, gene.end = min(gene.start, start), max(gene.end, end)
             gene.models.append(model)
-    alias, by_contig, short = {}, {}, {}
+    alias, by_contig, short, aliases = {}, {}, {}, {}
     for gene in genes.values():
         bare_models = [tools_lis._GENE_PREFIX_RE.sub("", m) for m in gene.models]
         for key_name in [gene.id, gene.name] + gene.models + bare_models:
             alias.setdefault(key_name.lower(), gene.id)
+            if alias[key_name.lower()] != gene.id:       # one name, several genes
+                aliases.setdefault(key_name.lower(), {alias[key_name.lower()]}).add(gene.id)
         # The genus mines can drop the name's leading 'Prefix.' token (ArachisMine's
         # 6J3HHE is Arahy.6J3HHE). Kept only where unambiguous.
         for name in [gene.name] + bare_models:
@@ -160,7 +194,8 @@ def bed_index(record):
     for contig_genes in by_contig.values():
         contig_genes.sort(key=lambda g: (g.start, g.end, g.id))
     index = {"genes": genes, "alias": alias, "by_contig": by_contig,
-             "unprefixed": {k: next(iter(v)) for k, v in short.items() if len(v) == 1}}
+             "unprefixed": {k: next(iter(v)) for k, v in short.items() if len(v) == 1},
+             "shared": {**aliases, **{k: v for k, v in short.items() if len(v) > 1}}}
     with _BED_LOCK:
         _BED_CACHE[key] = index
         while len(_BED_CACHE) > _BED_CACHE_ENTRIES:
@@ -304,23 +339,38 @@ def _resolve_ids(ids, record, index, sel):
     ctl = controller()
     synonyms, syn_status, syn_name = None, "", ""
     found = {}
+    bed = _bed_name(record)
     for raw in ids:
         name = str(raw or "").strip()
         if not name:
             continue
+        given = Input(name)
+        sel.inputs.append(given)
         qualified = tools_lis._QUALIFIED_GENE_RE.match(name)
         if qualified and not record["id"].startswith(qualified.group("stem") + "."):
+            given.refused = True
+            given.route("id", "not_checked", bed, detail=f"the ID is of annotation "
+                        f"{qualified.group('stem')}.*, not {record['id']}")
             sel.lines.append(f"refused  {name}: from annotation {qualified.group('stem')}.*, "
                              f"not {record['id']} — one annotation per selection; use "
                              "translate_to to cross")
             continue
         gene_id = index["alias"].get(name.lower())
+        shared = index["shared"].get(name.lower()) or {gene_id}
+        given.route("id", "hit" if gene_id else "miss", bed, sorted(shared) if gene_id else ())
         if gene_id:
+            given.genes = [gene_id]
             found.setdefault(gene_id, name)
             sel.direct += 1
             continue
-        gene_id = index["unprefixed"].get(tools_lis._GENE_PREFIX_RE.sub("", name).lower())
+        bare = tools_lis._GENE_PREFIX_RE.sub("", name).lower()
+        gene_id = index["unprefixed"].get(bare)
+        several = () if gene_id else sorted(index["shared"].get(bare, ()))
+        given.route("unprefixed", "hit" if gene_id or several else "miss", bed,
+                    [gene_id] if gene_id else several,
+                    "the name fits several genes" if several else "")
         if gene_id:
+            given.genes = [gene_id]
             found.setdefault(gene_id, name)
             sel.lines.append(f"resolved {name} -> {gene_id} (the name without its "
                              "prefix, as the genus mines spell it)")
@@ -328,27 +378,42 @@ def _resolve_ids(ids, record, index, sel):
         symbol_hits = [e for e in (ctl.resolve_symbol(name, record.get(
             "scientific_name_abbrev", "")) if ctl else [])
             if index["alias"].get(e["gene"].lower())]
+        given.route("symbol", "hit" if symbol_hits else "miss", _CATALOG_KEY,
+                    [index["alias"][e["gene"].lower()] for e in symbol_hits])
         if symbol_hits:
             gene_id = index["alias"][symbol_hits[0]["gene"].lower()]
+            given.genes = [gene_id]
             found.setdefault(gene_id, name)
             sel.lines.append(f"resolved {name} -> {gene_id} (curated symbol, catalog)")
             continue
         if synonyms is None:
             synonyms, syn_status, syn_name = tools_lis._synonyms(record)
+            if syn_name:
+                sel.files[syn_name] = (record, syn_status[len("failed: "):]
+                                       if syn_status != "ok" else "")
         if syn_status == "ok":
             current = synonyms.get(name.lower())
             gene_id = index["alias"].get((current or "").lower())
+            named = [index["alias"][c.lower()] for c in synonyms.every(name)
+                     if c.lower() in index["alias"]]
+            given.route("synonym", "hit" if gene_id else "miss", syn_name, named if gene_id
+                        else (), "" if gene_id or not current else
+                        f"names {current}, which is not in this annotation")
             if gene_id:
+                given.genes = [gene_id]
                 found.setdefault(gene_id, name)
                 sel.lines.append(f"resolved {name} -> {gene_id} (superseded ID, {syn_name})")
                 continue
             sel.lines.append(f"not found {name}: checked gene/model IDs, curated symbols, "
                              f"and superseded IDs ({syn_name})")
         elif syn_status == "absent":
+            given.route("synonym", "miss", _CATALOG_KEY, detail="the collection publishes no "
+                        "synonym file")
             sel.lines.append(f"not found {name}: checked gene/model IDs and curated symbols; "
                              "this collection publishes no synonym file")
         else:
             sel.incomplete = True
+            given.route("synonym", "failed", syn_name, detail="the synonym file was not read")
             sel.lines.append(f"NOT CHECKED {name}: no gene/model ID or symbol matched, and "
                              f"the synonym file could not be read ({syn_status[8:]}) — "
                              "report it as unverified, not absent")
@@ -415,6 +480,7 @@ def _resolve_family(family, record, index, sel):
     if err:
         sel.error = f"error: {err}"
         return []
+    sel.files[_family_file(record, family_set)] = (record, "")
     members = _family_members(url, family)
     genes, missing = [], []
     for member in members:
@@ -482,13 +548,23 @@ def _contig_lengths(annotation):
 
 def _resolve_ncbi(inputs, record, index, sel):
     """NCBI Gene IDs -> the genes of `record` they overlap, on a verified-same sequence."""
-    wanted = {}
+    wanted, given = {}, {}
+    gene_db, nuc_db = ("NCBI Gene", None), ("NCBI Nucleotide", None)
+
+    def route(uid, *how):
+        for item in given[uid]:
+            item.route("ncbi_placement", *how)
+
     for raw in inputs:
         name = str(raw or "").strip()
         match = _NCBI_ID_RE.match(name)
+        if name:
+            sel.inputs.append(Input(name))
         if match:
             wanted.setdefault(match.group(1), name)
+            given.setdefault(match.group(1), []).append(sel.inputs[-1])
         elif name:
+            sel.inputs[-1].route("ncbi_placement", "miss", "", (), "not an NCBI Gene ID")
             sel.lines.append(f"not found {name}: not an NCBI Gene ID (LOC<number>, "
                              "<number> or GeneID:<number>); "
                              + toolsets.ref("ncbi.gene", "ncbi_entrez(db='gene')")
@@ -498,16 +574,20 @@ def _resolve_ncbi(inputs, record, index, sel):
     try:
         genes = _esummary("gene", list(wanted))
     except Exception as e:  # noqa: BLE001
+        sel.services[gene_db] = type(e).__name__
         sel.error = (f"error: NCBI esummary (gene) failed: {type(e).__name__}: {e}. Nothing "
                      "was checked; retry.")
         return []
     places = {}
+    sel.services[gene_db] = ""
     for uid, name in wanted.items():
         rec = genes.get(uid) or {}
         locs = [g for g in rec.get("genomicinfo") or [] if g.get("chraccver")]
         if rec.get("error") or not rec:
+            route(uid, "miss", gene_db, (), "NCBI Gene has no such record")
             sel.lines.append(f"not found {name}: NCBI Gene has no record {uid}")
         elif not locs:
+            route(uid, "miss", gene_db, (), "NCBI gives no genomic location")
             sel.lines.append(f"not found {name}: NCBI gives no genomic location for it")
         else:
             places[uid] = (name, rec, locs)
@@ -517,9 +597,11 @@ def _resolve_ncbi(inputs, record, index, sel):
     try:
         seqs = _esummary("nuccore", accessions)
     except Exception as e:  # noqa: BLE001
+        sel.services[nuc_db] = type(e).__name__
         sel.error = (f"error: NCBI esummary (nuccore) failed: {type(e).__name__}: {e}. "
                      "Nothing was checked; retry.")
         return []
+    sel.services[nuc_db] = ""
     by_acc = {}
     for seq in seqs.values():
         for key in (seq.get("accessionversion"), seq.get("caption")):
@@ -564,6 +646,11 @@ def _resolve_ncbi(inputs, record, index, sel):
             same = (f"{acc} is {contig}: identical length, {slen:,} bp"
                     + (f", and NCBI's title names {genome['id']}"
                        if genome["id"] in (seq.get("title") or "") else ""))
+            route(uid, "hit" if hits else "miss", nuc_db, [c.id for c, _ in hits], same + (
+                "; shares " + ", ".join(f"{pct}%" for _, pct in hits) if hits else
+                "; no gene overlaps it on the same strand"))
+            for item in given[uid]:
+                item.genes = [c.id for c, _ in hits]
             sel.mapping.append((
                 f"{label} {contig}:{lo:,}-{hi:,} ({strand})",
                 ", ".join(c.id for c, _ in hits),
@@ -571,6 +658,8 @@ def _resolve_ncbi(inputs, record, index, sel):
                 else f"no gene of {record['id']} overlaps it on the same strand; {same}"))
             break
         else:
+            route(uid, "miss", nuc_db, (), "NCBI's sequence for it is not this assembly: "
+                  + "; ".join(tried))
             sel.lines.append(f"not placed {label}: NCBI's sequence for it is not this "
                              f"assembly — {'; '.join(tried)}. Its coordinates cannot be "
                              f"compared with {record['id']}.")
@@ -604,6 +693,10 @@ def _translate_by_locus(genes, tindex, genome, sel):
             (hits if cand.strand == gene.strand else opposite).append((cand, pct))
         for cand, _pct in hits:
             out.setdefault(cand.id, None)
+        sel.links += [Link(gene.id, c.id, "same_strand_overlap", "hit", f"{pct}% of the longer "
+                           "coding extent is shared") for c, pct in hits] or [
+            Link(gene.id, "", "same_strand_overlap", "miss", "opposite strand: "
+                 + ", ".join(c.id for c, _ in opposite) if opposite else "")]
         if hits:
             sel.mapping.append((gene.id, ", ".join(c.id for c, _ in hits),
                                 "; ".join(f"{pct}% overlap" for _, pct in hits)))
@@ -642,14 +735,20 @@ def _translate_by_pangene(genes, target, tindex, sel):
         members, err = tools_mine.pangene_members(sets, prefix)
     if err:
         sel.incomplete = True
+        sel.services[_LEGUMEMINE] = err
+        sel.links += [Link(g.id, "", "pangene", "failed", "", (_LEGUMEMINE,)) for g in genes]
         sel.lines.append(f"pangene lookup in legumemine failed ({err.removeprefix('error: ')}):"
                          " genes it would have mapped are NOT CHECKED, not absent")
         return {}, list(genes), False
     out, left = {}, []
+    sel.services[_LEGUMEMINE] = ""
     for gene in genes:
         own = sorted(groups.get(gene.id.lower(), {}).get("pangenes", ()))
         hits = [tindex["alias"][m.lower()] for p in own for m in members.get(p, [])
                 if m.lower() in tindex["alias"]]
+        sel.links += [Link(gene.id, h, "pangene", "hit", ", ".join(own), (_LEGUMEMINE,))
+                      for h in dict.fromkeys(hits)] or [
+            Link(gene.id, "", "pangene", "miss", ", ".join(own), (_LEGUMEMINE,))]
         if hits:
             for hit in hits:
                 out.setdefault(hit, None)
@@ -673,12 +772,19 @@ def _translate_by_families(genes, source, target, tindex, sel):
         if serr or terr:
             continue
         out = {}
+        files = tuple((records.DATASTORE, f"{r['path']}/{_family_file(r, family_set)}")
+                      for r in (source, target))
+        for record in (source, target):
+            sel.files[_family_file(record, family_set)] = (record, "")
         for gene in genes:
             families = _families_of(surl, gene.id)
             members = [m for f in families for m in _family_members(turl, f)]
             hits = [tindex["alias"][m.lower()] for m in members if m.lower() in tindex["alias"]]
             for hit in hits:
                 out.setdefault(hit, None)
+            sel.links += [Link(gene.id, h, "family", "hit", ", ".join(families), files)
+                          for h in dict.fromkeys(hits)] or [
+                Link(gene.id, "", "family", "miss", ", ".join(families), files)]
             route = (f"{', '.join(families)} ({family_set})" if families
                      else f"in no {family_set} family")
             sel.mapping.append((gene.id, ", ".join(hits), route))
@@ -686,6 +792,12 @@ def _translate_by_families(genes, source, target, tindex, sel):
                          "target gene can be a paralog, not an ortholog")
         return out
     return None
+
+
+def _file_keys(sel, names):
+    """The source keys of data files `sel` has read."""
+    return tuple((records.DATASTORE, f"{sel.files[n][0]['path']}/{n}") for n in names
+                 if n in sel.files)
 
 
 def _translate(genes, source, target_spec, sel):
@@ -722,6 +834,10 @@ def _translate(genes, source, target_spec, sel):
         # gnm2 and gnm4 share Glyma.12G040000); the synonym files cover renames.
         tsyn, tstatus, tname = tools_lis._synonyms(target)
         ssyn, sstatus, sname = tools_lis._synonyms(source)
+        for name, status, owner in ((tname, tstatus, target), (sname, sstatus, source)):
+            if name:
+                sel.files[name] = (owner, "" if status == "ok" else status[len("failed: "):])
+        unread = [n for n, s in ((tname, tstatus), (sname, sstatus)) if s.startswith("failed")]
         back = {}
         if sstatus == "ok":   # source current -> older name; a target may use the older one
             for old, current in ssyn.items():
@@ -744,6 +860,14 @@ def _translate(genes, source, target_spec, sel):
                     if old and tindex["alias"].get(old.lower()):
                         hit, route = tindex["alias"][old.lower()], f"synonym file {sname}"
                         break
+            by_name = route == "same gene name"
+            named = _file_keys(sel, [route.removeprefix("synonym file ")])
+            sel.links.append(Link(gene.id, hit or "", "same_name" if by_name or not hit else
+                                  "synonym", "hit" if hit else "miss", "" if by_name else
+                                  route, () if by_name else named))
+            if not hit and tname + sname:
+                sel.links.append(Link(gene.id, "", "synonym", "failed" if unread else "miss",
+                                      "", _file_keys(sel, unread or [tname, sname])))
             if hit:
                 out.setdefault(hit, None)
                 sel.mapping.append((gene.id, hit, route))
@@ -782,6 +906,134 @@ def _translate(genes, source, target_spec, sel):
     return [tindex["genes"][g] for g in out], target
 
 
+# --- the selection as structured facts ---------------------------------------------------
+_CATALOG_KEY = (records.CATALOG, None)
+_LEGUMEMINE = (records.MINES, "legumemine")
+
+
+def _bed_name(record):
+    return next((f["n"] for f in record.get("files", []) if f["n"].endswith(_BED_SUFFIX)), "")
+
+
+def source_refs(rec, sel) -> dict:
+    """Declare every source the selection read. {(system, key) or file name: reference}."""
+    refs = {_CATALOG_KEY: records.catalog(rec)}
+    owners = [r for r in (sel.source, sel.record) if r]
+    for name, (record, err) in [*((_bed_name(r), (r, "")) for r in owners),
+                                *sel.files.items()]:
+        refs[name] = refs[records.DATASTORE, f"{record['path']}/{name}"] = \
+            records.datafile(rec, record, name, err)
+    for (system, key), err in sel.services.items():
+        refs[system, key] = rec.source(system, key, state="failed" if err else "answered",
+                                       reason=err)
+    return refs
+
+
+def record_selection(rec, sel, selector, **selectors) -> dict:
+    """The selector as the query, its sources, and what became of every input. An input
+    that was then translated is resolved to its genes in the target annotation, by the
+    routes that led there, whether or not they are on this page. Returns `source_refs`."""
+    form = next(k for k in ("ids", "region", "family", "ncbi") if selector.get(k))
+    named = {form: selector[form], "collection": (sel.source or sel.record)["id"],
+             "translate_to": sel.record["id"] if sel.source else None}
+    rec.query(form if rec.mode is None else rec.mode, route=form,
+              sort="contig,coding_start", **named, **selectors)
+    refs = source_refs(rec, sel)
+    origin = sel.source or sel.record
+    by_source = {}
+    for link in sel.links:
+        by_source.setdefault(link.source, []).append(link)
+
+    def moved(gene_id):
+        """(attempts, targets, whether a route was not checked) for one source gene."""
+        tried, targets, unread = {}, [], False
+        for link in by_source.get(gene_id, ()):
+            cites = [refs[v] for v in link.via] or [refs[_bed_name(sel.record)]]
+            step = tried.setdefault(link.method, attempt(link.method, link.state, cites,
+                                                         detail=link.basis))
+            if link.target:
+                target = records.qualify(sel.record, link.target)
+                step["candidates"] = list(dict.fromkeys(step["candidates"] + [target]))
+                targets.append(target)
+            unread = unread or link.state == "failed"
+        return list(tried.values()), targets, unread
+
+    given = sel.inputs or ([Input(i, genes=[i]) for i in by_source] if sel.source else [])
+    for ordinal, item in enumerate(given):
+        attempts = [attempt(method, state, [refs[src]] if src else [],
+                            [records.qualify(origin, c) for c in candidates], detail)
+                    for method, state, src, candidates, detail in item.tried]
+        genes = [records.qualify(origin, g) for g in item.genes]
+        unread = item.refused or any(a["state"] == "failed" for a in attempts)
+        state = None
+        if sel.source and item.genes:
+            targets = []
+            for gene_id in item.genes:
+                more, found, missed = moved(gene_id)
+                attempts, targets, unread = attempts + more, targets + found, unread or missed
+            genes = targets
+            state = "resolved" if genes else "unavailable" if unread else "missing"
+        elif item.refused:
+            state = "unavailable"
+            rec.note("input.other_annotation", f"{item.label} is an ID of another annotation: "
+                     "use translate_to to cross annotations.")
+        rec.resolve(ordinal, item.label, attempts, genes, state)
+        if not sel.source and len(genes) == 1 and any(
+                a["state"] == "hit" and len(a["candidates"]) > 1 for a in attempts):
+            rec.note("identity.multiple_candidates", f"{item.label} fits several genes; the "
+                     "first was taken, and the resolution lists them all.")
+    if any(link.method == "family" and link.target for link in sel.links):
+        rec.note("translation.by_family", "genes were translated through gene families: "
+                 "one-to-many, so a target can be a paralog, not an ortholog.", "info")
+    if sel.incomplete:
+        rec.partial = True
+        rec.note("selection.incomplete", "a route that could have matched did not run, so an "
+                 "input without a gene is unverified, not absent.", retryable=True)
+    return refs
+
+
+def page_selection(rec, sel, unit, total):
+    """The page of a tool that makes `total` records from the genes selected. The
+    selector's own offset reaches the rest of the genes, not of the records."""
+    reached = sel.offset + len(sel.genes)
+    more = reached < sel.total
+    if more:
+        rec.note("selection.continues", f"these are of genes {sel.offset + 1} to {reached} of "
+                 f"{sel.total} selected; the selector's offset={reached} continues.", "info")
+    rec.page(unit, None if more else total, end="capped" if more else None)
+
+
+def links_to(sel, refs, gene_id) -> list:
+    """The `link` values that led to one selected gene: from the source annotation's gene,
+    or from the name given when it was not the gene's own ID."""
+    target, out = records.qualify(sel.record, gene_id), []
+    for link in sel.links:
+        if link.target == gene_id:
+            out.append({"source_id": records.qualify(sel.source, link.source),
+                        "target_id": target, "method": link.method, "basis": link.basis or None,
+                        "source_refs": [refs[v] for v in link.via]
+                        or [refs[_bed_name(sel.record)]]})
+    if not sel.source:
+        for item in sel.inputs:
+            method, state, src, _c, detail = item.tried[-1] if item.tried else [""] * 5
+            if gene_id in item.genes and state == "hit" and method != "id":
+                out.append({"source_id": item.label, "target_id": target, "method": method,
+                            "basis": detail or None, "source_refs": [refs[src]]})
+    return list({repr(x): x for x in out}.values())
+
+
+@projection
+def refuse_selection(rec, sel, selector):
+    """A selector that selected nothing it could name: not a dict, a bad region, a source
+    that did not answer."""
+    if any(sel.services.values()):
+        records.catalog(rec)
+        for (system, key), err in sel.services.items():
+            rec.source(system, key, state="failed" if err else "answered", reason=err)
+    if sel.record is None and rec.refusal is None and not sel.error.startswith("error:"):
+        rec.refuse("collection.unusable", sel.error)
+
+
 def _ambiguous_region(genome, candidates):
     """The refusal for a region on an assembly with several annotations.
 
@@ -805,6 +1057,13 @@ def _ambiguous_region(genome, candidates):
 
 def resolve(selector) -> Selection:
     """Resolve a selector. Returns a Selection; `error` is set when nothing resolved."""
+    sel = _resolve(selector)
+    if sel.error:
+        refuse_selection(sel, selector)
+    return sel
+
+
+def _resolve(selector) -> Selection:
     sel = Selection()
     if controller() is None:
         sel.error = catalog_unavailable()
@@ -869,6 +1128,8 @@ def resolve(selector) -> Selection:
         genes, target = _translate(genome_order(genes), record, selector["translate_to"], sel)
         if sel.error:
             return sel
+        if target is not record:
+            sel.source = record
         sel.record = target
     genes = genome_order(genes)
     sel.total = len(genes)
@@ -879,7 +1140,7 @@ def resolve(selector) -> Selection:
         return sel
     # summary() names the page and the next offset from what is finally shown, so a
     # caller that shows fewer genes (lis_gene, to fit its reply) stays accurate.
-    sel.genes = genes[offset:offset + MAX_GENES]
+    sel.genes, sel.offset = genes[offset:offset + MAX_GENES], offset
     if not sel.genes and not sel.error:
         sel.lines.append("no genes resolved")
     sel.lines.append(catalog_stamp(controller()))
