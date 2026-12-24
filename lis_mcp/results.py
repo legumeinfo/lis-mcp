@@ -30,13 +30,15 @@ class ToolOutput:
     """A tool result with an explicit status. Handlers may still return a bare `str`."""
     text: str
     is_error: bool = False
-    structured: Optional[dict] = None     # reserved for outputSchema-backed tools
+    code: str = ""        # a failure's stable code in a structured result; see packets
 
 
-def fail(text: str) -> ToolOutput:
-    """The tool could not answer (bad input, source unreachable, missing dependency)."""
+def fail(text: str, code: str = "") -> ToolOutput:
+    """The tool could not answer (bad input, source unreachable, missing dependency).
+    `code` names the kind of failure for a structured result (`input.invalid`,
+    `source.unavailable`, ...); without one, `packets.error_code` reads it off the text."""
     text = text if text.startswith("error:") else f"error: {text}"
-    return ToolOutput(text=text, is_error=True)
+    return ToolOutput(text=text, is_error=True, code=code)
 
 
 # Prefixes the existing string-returning tools already use for failures:

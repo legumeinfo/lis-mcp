@@ -161,7 +161,8 @@ def test_no_string_names_a_tool_the_full_server_lacks():
     served = asyncio.run(names())
     # Served only where an issue tracker is configured, or not tools at all.
     not_tools = {"report_data_issue", "read_only", "jbrowse_instances", "gcv_sources", "lis_mcp",
-                 "gcv_instances"}
+                 "gcv_instances", "ncbi_placement", "ncbi_id", "read_id",
+                 "web_page", "mine_columns"}
     tool_shaped = re.compile(
         r"\b(?:lis|mine|ncbi|openalex|europepmc|biorxiv|web|paper|read|verify|sra|"
         r"fasta|tabix|extract|jbrowse|gcv|report)_[a-z_]+\b")

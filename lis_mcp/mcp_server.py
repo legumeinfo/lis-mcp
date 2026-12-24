@@ -10,7 +10,9 @@ search or URL fetch: clients bring their own. Which tools are served is a toolse
 Every tool is modelled as a `lis_mcp.tool.Tool` (name + JSON-schema parameters +
 read-only flag + async `run(args) -> str`). This module bridges each one to a FastMCP
 `Tool` subclass whose `run` calls back into the lis_mcp handler and wraps the text
-result in a spec-compliant `ToolResult` (a single text content block). The tool's
+result in a spec-compliant `ToolResult`: one text content block, and for a tool enabled in
+LIS_MCP_STRUCTURED_TOOLS also `structuredContent`, valid against the `outputSchema` the
+tool then advertises, mirrored as JSON in a second text block (see `packets`). The tool's
 `read_only`, `destructive` and `open_world` fields become the MCP `readOnlyHint`,
 `destructiveHint` and `openWorldHint` annotations, all three always set explicitly.
 
@@ -23,9 +25,9 @@ import logging
 import os
 
 
-# Registry mapping tool name -> the lis_mcp async handler. Kept module-level (not a
-# field on the pydantic FastMCP Tool model) so the bridge subclass stays a plain schema
-# carrier and the handler lookup can't collide with pydantic's field machinery.
+# Tool name -> handler of the server built last, for the Dockerfile's check and the tests.
+# A server never calls through it: each bridged tool carries its own handler, so a second
+# server in the process cannot replace the first one's.
 _HANDLERS: dict = {}
 
 
@@ -147,14 +149,15 @@ def _guarded(tool):
         problems = _argument_problems(tool.name, validator, args)
         if problems:
             return fail("error: " + "; ".join(problems) + ". Nothing was run; correct "
-                        "the call and try again.")
+                        "the call and try again.", "input.invalid")
         try:
             return await tool.run(args)
         except Exception as exc:  # noqa: BLE001 - every failure becomes a reply
             _log.exception("tool %s failed", tool.name)  # arguments are not logged
             return fail(f"error: {tool.name} failed unexpectedly ({type(exc).__name__}: "
                         f"{str(exc)[:200]}). This is a fault in the LIS MCP server, not a finding "
-                        "about the data: tell the user, and do not read it as absence.")
+                        "about the data: tell the user, and do not read it as absence.",
+                        "server.fault")
     return run
 
 
@@ -173,18 +176,47 @@ def _make_bridge_class():
     # From the `fastmcp.tools` package root: fastmcp 4.0 removed `fastmcp.tools.tool`.
     from fastmcp.tools import Tool as FastMCPTool, ToolResult
     from mcp.types import TextContent
+    from pydantic import PrivateAttr
 
+    from . import packets, toolsets
     from .results import coerce
 
     class _BridgeTool(FastMCPTool):
-        """A FastMCP tool that delegates execution to a lis_mcp `Tool.run` handler."""
+        """A FastMCP tool that delegates execution to a lis_mcp `Tool.run` handler. The
+        handler, the served set and the contract are the instance's own."""
+        _handler: object = PrivateAttr(None)
+        _served: frozenset = PrivateAttr(frozenset())
+        _binding: object = PrivateAttr(None)      # packets.Binding, or None: text only
+
+        @classmethod
+        def bridge(cls, handler, served, binding=None, **fields):
+            tool = cls(output_schema=binding.schema if binding else None, **fields)
+            tool._handler, tool._served, tool._binding = handler, frozenset(served), binding
+            return tool
 
         async def run(self, arguments: dict) -> ToolResult:
-            out = coerce(await _HANDLERS[self.name](arguments or {}))
-            content = [TextContent(type="text", text=out.text)]
-            # A failure is flagged on the result, not raised: no traceback in the log,
-            # and the model sees our text (the SDK masks an exception's own message).
-            return ToolResult(content=content, is_error=out.is_error)
+            with toolsets.serving(self._served):
+                if self._binding is None:
+                    out = coerce(await self._handler(arguments or {}))
+                    # A failure is flagged on the result, not raised: no traceback in the
+                    # log, and the model sees our text (the SDK masks an exception's own).
+                    return ToolResult(content=[TextContent(type="text", text=out.text)],
+                                      is_error=out.is_error)
+                with packets.recording(self.name) as rec:
+                    out = coerce(await self._handler(arguments or {}))
+            packet = packets.finish(rec, out, self._binding)
+            failed, text, mirror = packet["outcome"] == "error", out.text, packets.dumps(packet)
+            if failed and packet["diagnostics"][0]["code"] == "contract.violation":
+                text = (f"error: {packet['diagnostics'][0]['message']} The tool's readable "
+                        f"reply, which stands on its own:\n\n{text}")
+            # Counts only: never an argument, a record or an upstream message.
+            _log.info("structured %s: mode=%s outcome=%s records=%d sources=%d bytes=%d",
+                      self.name, (packet["query"] or {}).get("mode"), packet["outcome"],
+                      len(packet["records"]), len(packet["sources"]), len(mirror.encode()))
+            # The mirror is for clients that show a model only the text blocks.
+            return ToolResult(content=[TextContent(type="text", text=text),
+                                       TextContent(type="text", text=mirror)],
+                              structured_content=packet, is_error=failed)
 
     return _BridgeTool
 
@@ -217,6 +249,25 @@ def served_tools(toolset: str = "full", *, allow_report: bool = False) -> list:
         toolset)
 
 
+def structured_tools(served) -> list:
+    """The served tools that return structured results: LIS_MCP_STRUCTURED_TOOLS, `all`
+    or tool names separated by commas. Unset: none, and every tool replies with text alone,
+    as before. An operator's setting, so a request cannot change it. A name that is no
+    tool's stops the server rather than being ignored."""
+    from . import contract
+
+    raw = os.environ.get("LIS_MCP_STRUCTURED_TOOLS", "").strip()
+    if raw.lower() in ("", "none", "off"):
+        return []
+    if raw.lower() == "all":
+        return list(served)
+    wanted = {n.strip() for n in raw.split(",") if n.strip()}
+    unknown = sorted(wanted - set(contract.TOOLS))
+    if unknown:
+        raise ValueError("LIS_MCP_STRUCTURED_TOOLS names no such tool: " + ", ".join(unknown))
+    return [n for n in served if n in wanted]
+
+
 def build_server(name: str = "lis-mcp", *, toolset: str = "full",
                  allow_report: bool = False):
     """Assemble a FastMCP server exposing one of the LIS toolsets.
@@ -228,17 +279,22 @@ def build_server(name: str = "lis-mcp", *, toolset: str = "full",
     operations fail closed, only read subcommands run, and `tabix_index`, which only
     writes, is not served. Every tool is registered with its name, its description
     (rendered for the tools served, like the instructions), its JSON-schema parameters,
-    and all three MCP hints (see `annotations_for`)."""
+    and all three MCP hints (see `annotations_for`). The tools LIS_MCP_STRUCTURED_TOOLS
+    names also advertise an output schema; a contract that is missing or altered raises
+    ValueError, and no server is built."""
     import fastmcp
     from fastmcp import FastMCP
 
     from . import config
+    from . import packets
     from . import toolsets
 
     tools = served_tools(toolset, allow_report=allow_report)
     served = [tool.name for tool in tools]
     # Tool replies name their follow-ups ("-> read_paper") only if they are served.
     toolsets.set_served(served)
+
+    bindings = packets.load(structured_tools(served), toolset)
 
     Bridge = _make_bridge_class()
     # instructions.md, rendered for the tools served, is the server's `instructions`:
@@ -268,14 +324,18 @@ def build_server(name: str = "lis-mcp", *, toolset: str = "full",
     if "FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN" not in os.environ:
         fastmcp.settings.enable_subscriptions_listen = False
 
-    server = FastMCP(name=name, instructions=instructions)
+    # Output schemas go out as released, `$ref`s included: inlining them, FastMCP's default,
+    # makes them a third larger and no longer the bytes the manifest's digests name. No
+    # input schema has a `$ref`.
+    server = FastMCP(name=name, instructions=instructions, dereference_schemas=False)
 
     # Hints are honest on every deployment. The public toolset serves only tools that
     # cannot write, so its users are not prompted.
     _HANDLERS.clear()
     for tool in tools:
-        _HANDLERS[tool.name] = _guarded(tool)
-        server.add_tool(Bridge(
+        _HANDLERS[tool.name] = handler = _guarded(tool)
+        server.add_tool(Bridge.bridge(
+            handler, served, bindings.get(tool.name),
             name=tool.name,
             title=TITLES[tool.name],
             description=toolsets.render(tool.description, served).strip(),
@@ -301,7 +361,7 @@ def serve(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000,
     3. **Refresh is armed** — the background poller, which hot-swaps the catalog in
        place afterwards.
     """
-    from . import catalog_source, tools_catalog
+    from . import catalog_source, contract, tools_catalog
 
     log = log or (lambda _msg: None)
 
@@ -311,7 +371,14 @@ def serve(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000,
     if report.get("stamp"):
         log(f"    {report['stamp']}")
 
-    server = build_server(toolset=toolset, allow_report=allow_report)
+    try:
+        server = build_server(toolset=toolset, allow_report=allow_report)
+    except ValueError as exc:             # a bad setting or a damaged contract
+        raise SystemExit(f"[!] {exc}") from None
+    structured = structured_tools(list(_HANDLERS))
+    log("[*] structured output: " + (f"{len(structured)} of {len(_HANDLERS)} tools, contract "
+                                     f"{contract.VERSION}" if structured else
+                                     "off (LIS_MCP_STRUCTURED_TOOLS)"))
 
     if tools_catalog.is_pinned():
         log("[*] catalog polling: off (LIS_MCP_CATALOG_PATH pins a local catalog)")

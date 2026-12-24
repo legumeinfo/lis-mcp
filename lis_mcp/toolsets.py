@@ -31,8 +31,10 @@ served, so a handler called directly (as the unit tests do) names its full set o
 follow-ups.
 """
 
+import contextvars
 import os
 import re
+from contextlib import contextmanager
 
 TOOLSETS = ("public", "full")
 
@@ -89,6 +91,9 @@ def select(tools: list, toolset: str) -> list:
 # --- what the running server serves -----------------------------------------------------
 
 _served: frozenset | None = None
+# The set for the call being answered. A process can hold two servers with different
+# toolsets, and each one's replies must name its own tools.
+_serving: contextvars.ContextVar = contextvars.ContextVar("serving", default=None)
 
 
 def set_served(names) -> None:
@@ -97,8 +102,20 @@ def set_served(names) -> None:
     _served = None if names is None else frozenset(names)
 
 
+@contextmanager
+def serving(names):
+    """Answer the calls inside as the server that serves `names`."""
+    token = _serving.set(frozenset(names))
+    try:
+        yield
+    finally:
+        _serving.reset(token)
+
+
 def is_served(name: str) -> bool:
-    return _served is None or name in _served
+    served = _serving.get()
+    served = _served if served is None else served
+    return served is None or name in served
 
 
 # --- capabilities -----------------------------------------------------------------------

@@ -35,6 +35,7 @@ dependencies = [
     "certifi>=2023.7", # CA bundle for htslib's vendored libcurl (remote genomics I/O)
     "pyyaml>=6",       # report_data_issue re-reads datastore READMEs, which are YAML
     "pyjwt[crypto]>=2.8",  # report_data_issue signs as a GitHub App (RS256)
+    "jsonschema>=4.23",    # arguments, and structured results against their contracts
     "markdown-it-py>=3",   # renders the /privacy-policy and /terms-of-service pages
 ]
 
@@ -59,9 +60,10 @@ lis-mcp = "lis_mcp.cli:main"
 packages = ["lis_mcp"]
 
 [tool.setuptools.package-data]
-lis_mcp = ["instructions.md", "pages/*.md"]
+lis_mcp = ["instructions.md", "pages/*.md", "schemas/*.json"]
 
 [tool.pytest.ini_options]
 # CI checks DSCensor out inside the tree (_deps/microservices); without this, pytest would
 # collect DSCensor's own tests, whose imports are not installed here.
 testpaths = ["tests"]
+markers = ["stubbed_results: replaces the code that establishes a result's facts, so the structured result is not checked"]
