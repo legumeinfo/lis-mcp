@@ -194,7 +194,8 @@ def test_gene_cannot_be_combined_with_a_search(world):
 def test_a_catalog_without_records_says_so(tmp_path, monkeypatch):
     _catalog(tmp_path, monkeypatch, functions=None)
     out = F._search({"query": "flowering"})
-    assert out.startswith("error: this catalog carries no gene-function records")
+    assert out.is_error
+    assert out.text.startswith("error: this catalog carries no gene-function records")
     C.reset()
 
 

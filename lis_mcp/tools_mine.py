@@ -209,7 +209,7 @@ def _fetch(mine: str, xml: str, size: int, start: int = 0):
         hint = ("  The mine's query service is failing, not your query: retry later."
                 if "Service failed" in detail else "")
         return None, None, f"error: {mine} rejected the query: {detail}{hint}"
-    return doc.get("results", []), _columns(doc.get("columnHeaders", [])), None
+    return doc.get("results", []), doc.get("columnHeaders", []), None
 
 
 def _columns(headers):
@@ -690,6 +690,18 @@ class _Facts:
         return [(dict(zip_longest(self.view, row[:len(self.view)])), held)
                 for row, held in self.items[self.offset:self.offset + self.shown]]
 
+    def paging(self) -> dict:
+        """The page's place in the merged result. Rows a mine could not give, or past the
+        fetch limit, are missing from it, so its length is then no total."""
+        short = [f for f in self.fetched if f.error or f.incomplete]
+        place = {"total": None if short else len(self.items), "offset": self.offset,
+                 "end": None, "pageable": True}
+        if short:
+            place["end"] = ("more" if self.offset + self.shown < len(self.items) else
+                            "capped" if any("fetch limit" in f.incomplete for f in short)
+                            else "unknown")
+        return place
+
     def sources(self, rec) -> dict:
         """Declare each mine asked. {mine: reference}, in the order asked."""
         refs = {}
@@ -1057,7 +1069,9 @@ def _reply(args, title, subject, fetched, items, assembly_col=None, footer=None,
     if offset >= len(items):
         return (f"{title} — {subject} [mines: {', '.join(labels)}]: no rows at "
                 f"offset={offset}; the merged result has {len(items):,} row(s).")
-    cols = list(next((f.cols for f in ok if f.cols), []))[:visible]
+    # Named among the columns shown: one read only for a structured result must not make
+    # another's heading ambiguous.
+    cols = _columns(next((f.cols for f in ok if f.cols), [])[:visible])
     rows = [list(row) for row, _held in items]
     if len(ok) > 1 and not agree:
         cols.append("in")
@@ -1316,8 +1330,7 @@ def _project_gene_records(rec, args, about, facts):
                     measurement_state="missing" if raw in (None, "") else
                     "reported" if value is not None else "unparseable")
     rec.page({"families": "assignment", "ontology": "annotation", "proteins": "protein",
-              "expression": "measurement", "pangenes": "member"}[about], len(facts.items),
-             facts.offset, pageable=True)
+              "expression": "measurement", "pangenes": "member"}[about], **facts.paging())
 
 
 # --- families and pangene sets, for lis_gene_function and translate_to -----------------
@@ -2247,8 +2260,9 @@ def _project_members(rec, args, gene, family, found, looked, facts):
                       else (None, None))
         rec.resolve(0, gene, tried, found.get(family, ()))
         if len(found) > 1:
-            rec.note("family.several", "copies of this name are in "
-                     f"{len(found)} families; the members are of {family}.")
+            rec.note("family.several", "the genes this name matches are in "
+                     f"{len(found)} families, which can be of different family sets; the "
+                     f"members are of {family}.")
         if not family:
             if err:
                 rec.partial = True
@@ -2286,7 +2300,7 @@ def _project_members(rec, args, gene, family, found, looked, facts):
                                               f"{cells['Gene.organism.species'] or ''}"),
                 family=name, namespace=namespace, version=version,
                 cultivar=match and match.group("stem").split(".gnm")[0])
-    rec.page("member", len(facts.items), facts.offset, pageable=True)
+    rec.page("member", **facts.paging())
 
 
 # --- search by description -------------------------------------------------------------
@@ -2425,8 +2439,7 @@ def _project_descriptions(rec, args, kind, query, facts, col):
                  "text occurs only inside a longer word.", "info")
     rec.note("description.automated", "descriptions are transferred from a homolog, whose "
              "species a bracketed name is: candidates, not shown functions.", "info")
-    rec.page("family" if kind == "families" else "gene", len(facts.items), facts.offset,
-             pageable=True)
+    rec.page("family" if kind == "families" else "gene", **facts.paging())
 
 
 def name_pointer(query):
@@ -2644,7 +2657,7 @@ def _project_hits(rec, args, query, category, label, facts, notes):
                 category=cells["type"], native_id=cells["identifier"], label=cells["name"],
                 taxon=records.taxon(cells["taxon"]), attributes=attributes, matched_fields=[],
                 score=packets.number(cells["relevance"]), gaps={"matched_fields": "not_available"})
-    rec.page("hit", len(facts.items), facts.offset, pageable=True)
+    rec.page("hit", **facts.paging())
 
 
 # A trait search is a substring match on the mine's own trait names, and those are often
@@ -2816,7 +2829,7 @@ def _linkage_group_placement(args, facts):
                 lines.append(f"  {group} → not placed (none of its {len(names)} marker(s) "
                              "has a position)")
                 continue
-            ranked = counts.most_common()
+            ranked = sorted(counts.items(), key=lambda kv: (-kv[1], labels[kv[0]]))
             share = f"{have} of {len(names)} marker(s) placed"
             if len(ranked) == 1:
                 lines.append(f"  {group} → {labels[ranked[0][0]]} ({share})")
@@ -2949,7 +2962,7 @@ def _mine_trait(args) -> str:
 
 def _contig_assembly(contig):
     """'<abbrev>.<strain>.gnmN' of a full contig ID, else None."""
-    match = re.match(r"[a-z]{4,6}\.[A-Za-z0-9_-]+\.gnm\d+", str(contig or ""))
+    match = re.match(r"[a-z][a-z0-9]{3,5}\.[A-Za-z0-9_-]+\.gnm\w+(?=\.|$)", str(contig or ""))
     return match.group(0) if match else None
 
 
@@ -3047,8 +3060,7 @@ def _project_trait(rec, args, mode, facts_by_kind):
         if not read:
             continue
         section["paging"] = {"unit": "qtl" if kind == "qtl" else "association",
-                             "total": len(facts.items), "offset": facts.offset, "end": None,
-                             "pageable": True, "snapshot": None}
+                             "snapshot": None, **facts.paging()}
         if facts.positions[1]:
             rec.partial = True
             rec.note("placements.not_read", "some marker positions could not be read, so a QTL "
@@ -3113,7 +3125,7 @@ def _project_positions(rec, args, facts):
                 packets.interval("missing"), gaps={} if located else
                 {"location": "not_available"}, raw_start=packets.text(start),
                 raw_end=packets.text(end))
-    rec.page("placement", len(facts.items), facts.offset, pageable=True)
+    rec.page("placement", **facts.paging())
 
 
 # --- registry -------------------------------------------------------------------------

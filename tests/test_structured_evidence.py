@@ -12,6 +12,7 @@ import test_tools_verify as TV
 from structured_shadow import last
 from test_tools_mine import catalog, clean, mine  # noqa: F401
 
+from lis_mcp import records
 from lis_mcp import tools_function as F
 from lis_mcp import tools_literature as N
 from lis_mcp import tools_mine as M
@@ -109,6 +110,38 @@ def test_a_cached_answer_keeps_the_time_it_was_fetched_and_expires(mine, monkeyp
     monkeypatch.setattr(M, "CACHE_SECONDS", 0)
     about("families")
     assert len(mine["urls"]) > asked
+
+
+def test_a_result_cut_at_the_fetch_limit_has_no_total(mine, monkeypatch):
+    monkeypatch.setattr(M, "FETCH_CHUNK", 10)
+    monkeypatch.setattr(M, "FETCH_MAX", 20)
+    TM._paged(monkeypatch, mine, 65)
+    paged = M._get
+
+    def whole_rows(url, accept="application/json"):
+        doc = paged(url, accept)
+        if isinstance(doc, dict) and "results" in doc:
+            doc["results"] = [[G4, row[0], "root", "studyA", "TPM", 1] for row in doc["results"]]
+        return doc
+    monkeypatch.setattr(M, "_get", whole_rows)
+    M._mine_gene({"about": "expression", "gene": "G", "max_results": 5})
+    p = last("mine_gene")
+    assert p["outcome"] == "partial"
+    assert (p["page"]["total"], p["page"]["end"], p["page"]["next_offset"]) == (None, "more", 5)
+    M._mine_gene({"about": "expression", "gene": "G", "max_results": 5, "offset": 15})
+    assert last("mine_gene")["page"]["end"] == "capped"
+
+
+@pytest.mark.parametrize("gene, assembly, annotation", [
+    ("chafa.ISC494698.gnm1_hap2.ann1.X1", "chafa.ISC494698.gnm1_hap2",
+     "ISC494698.gnm1_hap2.ann1"),
+    ("medtr.R108.gnmHiC_1.ann1.X1", "medtr.R108.gnmHiC_1", "R108.gnmHiC_1.ann1"),
+    ("medtr.A17.gnm5.ann1_6.X1", "medtr.A17.gnm5", "A17.gnm5.ann1_6"),
+    ("glyd3.G1403.gnm1.ann1.X1", "glyd3.G1403.gnm1", "G1403.gnm1.ann1")])
+def test_every_published_form_of_an_id_names_its_assembly(gene, assembly, annotation):
+    named = records.gene_named(gene)
+    assert (named["assembly"], named["annotation"]) == (assembly, annotation)
+    assert M._contig_assembly(f"{assembly}.Chr01") == assembly
 
 
 # --- markers and traits -------------------------------------------------------------------

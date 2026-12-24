@@ -280,6 +280,19 @@ def _paged(monkeypatch, mine, total, fail_at=None, count_fails=False):
     monkeypatch.setattr(M, "_get", fake)
 
 
+def test_a_hidden_column_does_not_rename_a_shown_one(mine):
+    """Gene.primaryIdentifier is read for the structured result only. Its heading ends in
+    "Identifier" too, and once turned the family's into "Gene Family Identifier"."""
+    mine["body"] = {"wasSuccessful": True, "columnHeaders": [
+        "Gene > Name", "Gene > Assembly Version",
+        "Gene > Gene Family Assignments > Gene Family > Identifier",
+        "Gene > Gene Family Assignments > Gene Family > Size",
+        "Gene > Gene Family Assignments > Gene Family > Description", "Gene > Identifier"],
+        "results": [["G", "gnm4", "Legume.fam3.1", 3, "x", "id"]]}
+    out = M._mine_gene({"about": "families", "gene": "G"})
+    assert "  Name | Assembly Version | Identifier | Size | Description" in out
+
+
 def test_a_large_result_is_fetched_whole_in_chunks(mine, monkeypatch):
     """639 expression values for one gene once came back as the first 50. Every row is
     fetched now, in parallel chunks, and paged from the merged whole."""

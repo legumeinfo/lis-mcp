@@ -16,9 +16,12 @@ CATALOG = "LIS Data Store catalog"
 DATASTORE = "LIS Data Store"
 MINES = "LIS InterMine"
 
-_QUALIFIED = re.compile(r"^(?P<abbrev>[a-z]{4,6})\.(?P<stem>[A-Za-z0-9_-]+\.gnm\d+\.ann\d+)\.")
-_GENOME_STEM = re.compile(r"^[A-Za-z0-9_-]+\.gnm\d+[A-Za-z0-9_]*")
-_ANNOTATION_STEM = re.compile(r"^[A-Za-z0-9_-]+\.gnm\d+[A-Za-z0-9_]*\.ann\d+")
+# A genome can be a haplotype or a build (gnm1_hap2, gnmHiC_1), an annotation a point
+# release (ann1_6), and an abbreviation can hold a digit.
+_QUALIFIED = re.compile(
+    r"^(?P<abbrev>[a-z][a-z0-9]{3,5})\.(?P<stem>[A-Za-z0-9_-]+\.gnm\w+\.ann\d\w*)\.")
+_GENOME_STEM = re.compile(r"^[A-Za-z0-9_-]+\.gnm\w+")
+_ANNOTATION_STEM = re.compile(r"^[A-Za-z0-9_-]+\.gnm\w+\.ann\d\w*")
 
 
 # --- sources ------------------------------------------------------------------------------

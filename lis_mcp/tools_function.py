@@ -19,7 +19,7 @@ import re
 from . import packets, tools_mine, toolsets
 from . import records as shared
 from .packets import attempt, cite, projection
-from .results import _cap, count_phrase
+from .results import _cap, count_phrase, fail
 from .tool import Tool
 from .tools_catalog import (_taxon_index, catalog_stamp, catalog_unavailable, controller,
                             resolve_taxon)
@@ -458,9 +458,9 @@ def _search(args) -> str:
         return catalog_unavailable()
     records = _records(ctl)
     if records is None:
-        return (f"error: this catalog carries no gene-function records: it was built "
-                f"before LIS-autocontent added them. {catalog_stamp(ctl)} Curated symbols "
-                "still resolve with mine_gene_symbol.")
+        return fail(f"error: this catalog carries no gene-function records: it was built "
+                    f"before LIS-autocontent added them. {catalog_stamp(ctl)} Curated symbols "
+                    "still resolve with mine_gene_symbol.", "server.unavailable")
     try:
         floor = int(args.get("min_confidence") or MIN_CONFIDENCE)
     except (TypeError, ValueError):
