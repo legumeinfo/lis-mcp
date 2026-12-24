@@ -66,6 +66,7 @@ def _isolate_catalog_env(tmp_path, monkeypatch):
     monkeypatch.setenv("LIS_MCP_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.delenv("LIS_MCP_CATALOG_URL", raising=False)
     monkeypatch.delenv("LIS_MCP_TOOLSET", raising=False)
+    monkeypatch.delenv("LIS_MCP_STRUCTURED_TOOLS", raising=False)
     monkeypatch.setenv("LIS_MCP_CATALOG_POLL", "0")   # never start a poller in tests
 
 
@@ -78,6 +79,31 @@ def _forget_served_tools():
     toolsets.set_served(None)
     yield
     toolsets.set_served(None)
+
+
+@pytest.fixture(autouse=True)
+def _structured_shadow(request, monkeypatch, _isolate_catalog_env):
+    """Check every tool call as a structured result too; see structured_shadow. A test
+    marked `stubbed_results` replaces the code that establishes the facts, so there is
+    nothing to check."""
+    if request.node.get_closest_marker("stubbed_results"):
+        return
+    import structured_shadow
+    structured_shadow.install(monkeypatch)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """A run of the whole suite fails when a contract declares a mode no test produces."""
+    config = session.config
+    whole = config.args_source.name == "TESTPATHS" and not (
+        config.option.keyword or config.option.markexpr or config.option.collectonly)
+    if not whole or exitstatus != 0:
+        return
+    import structured_shadow
+    missing = structured_shadow.unseen()
+    if missing:
+        print("\n\nmodes of the structured contracts no test covers: " + ", ".join(missing))
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 # --- no network, ever --------------------------------------------------------------------
