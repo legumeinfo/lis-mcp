@@ -197,7 +197,7 @@ def test_a_cli_timeout_kills_the_whole_process_group(tmp_path):
     while time.monotonic() < deadline:
         try:
             state = Path(f"/proc/{child}/stat").read_text().split(")")[-1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):   # gone, or going as we read
             break
         if state == "Z":
             break
