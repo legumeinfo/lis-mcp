@@ -86,7 +86,7 @@ These changed for text-only clients too, in the same release:
   than the catalog they were read with. Before, they were kept until a restart.
 - `mine_search` lists the best text matches first, in the mine's own relevance order.
   Before, it sorted by category and identifier. A search with more than 10,000 results in
-  a mine (`LIS_MCP_MINE_SEARCH_MAX`) is no longer fetched whole before the first reply: it
+  a mine (`LIS_MCP_MINE_SEARCH_WHOLE_MAX`) is no longer fetched whole before the first reply: it
   gives each mine's total and the best matches, each marked with the mines it matches in,
   but not how many records the mines share. Its `page.total` is null when two mines answer.
 - A result cut at a fetch limit is cached like any other, so its next page does not fetch

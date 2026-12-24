@@ -2493,8 +2493,9 @@ _BRACKET_NOTE = ("A bracketed species in a description ('[Glycine max]') names t
 # A search with at most this many results in each mine is read whole, so the mines can be
 # compared. A broader one (words are ORed, so 'seed protein' matches every soybean gene and
 # protein, 7 million) is read best matches first, SEARCH_STEP from each mine at a time and
-# never deeper than this: at 100 a request, all of it would take hours.
-KEYWORD_FETCH_MAX = int(os.environ.get("LIS_MCP_MINE_SEARCH_MAX", "10000"))
+# never deeper than KEYWORD_FETCH_MAX: at 100 a request, all of it would take hours.
+KEYWORD_WHOLE_MAX = int(os.environ.get("LIS_MCP_MINE_SEARCH_WHOLE_MAX", "10000"))
+KEYWORD_FETCH_MAX = int(os.environ.get("LIS_MCP_MINE_SEARCH_MAX", "30000"))
 SEARCH_STEP = 500
 HOLDERS_BATCH = 25           # records one request looks up in a mine, in two spellings each
 
@@ -2554,7 +2555,7 @@ class _Stream:
 
 def _search_mines(plans, base, depth):
     """([_Fetched], broad?) for the search in each (mine, organism filters) of `plans`:
-    every result, or when a mine has more than KEYWORD_FETCH_MAX (`broad`), the first
+    every result, or when a mine has more than KEYWORD_WHOLE_MAX (`broad`), the first
     `depth` of each stream. The counts by facet are summed over the filters, and are over
     the whole result either way."""
     fetched = []
@@ -2587,7 +2588,7 @@ def _search_mines(plans, base, depth):
                 for value, n in (values or {}).items():
                     bucket[value] = bucket.get(value, 0) + int(n)
     ok = [f for f in fetched if not f.error]
-    broad = any(f.total > KEYWORD_FETCH_MAX for f in ok)
+    broad = any(f.total > min(KEYWORD_WHOLE_MAX, KEYWORD_FETCH_MAX) for f in ok)
     for got, answers in pages([(f, st, start) for f in ok for st in f.streams
                                for start in range(SEARCH_PAGE_MAX,
                                                   min(st.total, depth) if broad else st.total,

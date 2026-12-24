@@ -1545,6 +1545,16 @@ def test_a_broad_search_reads_the_best_matches_and_pages_on(mine, catalog, monke
     assert "row(s) can be paged" in M._keyword_search({**args, "offset": 2500})
 
 
+def test_a_search_too_broad_to_read_whole_can_still_be_paged_to_its_end(mine, monkeypatch):
+    monkeypatch.setattr(M, "KEYWORD_WHOLE_MAX", 600)
+    asked = _ranked_mines(monkeypatch, {"legumemine": [(f"g{i:04d}", .5) for i in range(1200)]})
+    out = M._keyword_search({"query": "seed", "max_results": 50})
+    assert "showing 50 of 1,200 row(s) — continue with offset=50" in out
+    assert max(start for _m, _q, start in asked) == 400
+    out = M._keyword_search({"query": "seed", "max_results": 50, "offset": 1150})
+    assert "showing 1,151–1,200 of 1,200 row(s)" in out and "continue with" not in out
+
+
 def test_a_broad_search_marks_a_row_only_one_mine_matches(mine, catalog, monkeypatch):
     monkeypatch.setattr(M, "KEYWORD_FETCH_MAX", 600)
     shared = [(f"glyma.G{i:05d}", .5) for i in range(900)]
