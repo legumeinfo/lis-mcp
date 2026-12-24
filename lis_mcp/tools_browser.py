@@ -63,7 +63,7 @@ import urllib.parse
 
 from . import genes as G
 from . import records as shared
-from . import tools_lis
+from . import lis_ids, tools_lis
 from .packets import projection
 from .results import count_phrase, fail
 from .tool import Tool
@@ -366,7 +366,7 @@ def _jbrowse_link(args):  # noqa: C901 - one branch per input form and view
         contig, lo, hi, err = tools_lis._parse_region(str(args["region"]))
         if err:
             return fail(err)
-        match = G._GENOME_PREFIX_RE.match(contig or "")
+        match = lis_ids.CONTIG_GENOME.match(contig or "")
         if not match or lo is None:
             return fail("'region' must be '<contig>:<start>-<end>' with an LIS contig "
                         "name, <abbrev>.<strain>.gnmN.<chromosome>.")

@@ -56,7 +56,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from itertools import zip_longest
 from xml.sax.saxutils import escape, quoteattr
 
-from . import packets, records, tools_catalog
+from . import lis_ids, packets, records, tools_catalog
 from .net import _get, _validate_url
 from .packets import attempt, cite, projection
 from .results import MAX_CHARS, _cap, count_phrase
@@ -487,8 +487,7 @@ MERGED_CACHE_ROWS = int(os.environ.get("LIS_MCP_MINE_CACHE_ROWS", "500000"))
 # some clients wait for a tool; the fetch carries on, and the same call collects it.
 TIME_BUDGET = float(os.environ.get("LIS_MCP_MINE_TIME_BUDGET", "45"))
 
-_QUALIFIED = re.compile(r"^(?P<abbrev>[a-z]{4,6})\.(?P<stem>[A-Za-z0-9_-]+\.gnm\d+\.ann\d+)\."
-                        r"(?P<name>.+)$")
+_QUALIFIED = lis_ids.QUALIFIED_GENE
 # Where each query root reaches an organism, for filtering by taxon. A root not listed
 # (QTL, GWASResult, GeneticMarker) lives in genus mines only and is not filtered.
 _ORGANISM_PATH = {"Gene": "Gene.organism", "GeneFunction": "GeneFunction.gene.organism",
@@ -1574,7 +1573,7 @@ def _same_strain_annotations(gene_id):
     if len(src) != 1 or src[0].get("type") != "annotations":
         return None, []
     strain = stem.split(".gnm")[0]
-    pattern = re.compile(re.escape(strain) + r"\.gnm\d+\.ann[\d_]+\.[A-Za-z0-9]+$")
+    pattern = re.compile(re.escape(strain) + rf"\.gnm[A-Za-z0-9_]+\.{lis_ids.ANN}\.[A-Za-z0-9]+$")
     others = [c for c in ctl.collections
               if c.get("type") == "annotations" and c["id"] != src[0]["id"]
               and pattern.match(c["id"]) and tools_catalog.collection_abbrev(ctl, c) == abbrev]
@@ -2962,8 +2961,8 @@ def _mine_trait(args) -> str:
 
 def _contig_assembly(contig):
     """'<abbrev>.<strain>.gnmN' of a full contig ID, else None."""
-    match = re.match(r"[a-z][a-z0-9]{3,5}\.[A-Za-z0-9_-]+\.gnm\w+(?=\.|$)", str(contig or ""))
-    return match.group(0) if match else None
+    match = lis_ids.CONTIG_GENOME.match(str(contig or ""))
+    return match.group(1) if match else None
 
 
 def _named_trait(label):

@@ -15,7 +15,7 @@ OF CONCERN, CORRECTED, UPDATED).
 import asyncio
 import re
 
-from . import packets, pubstatus, records, tools_catalog, tools_mine
+from . import lis_ids, packets, pubstatus, records, tools_catalog, tools_mine
 from .packets import projection
 from .results import _cap, fail
 from .tool import Tool
@@ -27,11 +27,12 @@ from .tools_ncbi import _cli_raw
 # prose ends; this one stops at the quotes, backticks, asterisks and brackets that writing
 # (Markdown included) puts round it. A DOI outside it can still be checked through `dois`.
 _DOI_RE = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Z0-9]+", re.IGNORECASE)
-_GENE_RE = re.compile(r"\b[a-z]{4,6}\.[A-Za-z0-9_-]+\.gnm\d+\.ann\d+\.[A-Za-z0-9_.-]+")
+_GENE_RE = re.compile(rf"\b{lis_ids.ABBREV}\.{lis_ids.GENOME}\.{lis_ids.ANN}\.[A-Za-z0-9_.-]+")
 # Genome and annotation IDs end in a 4-character key. `annN`, `expr` and `metN` are parts
 # of longer IDs (annotation, expression, methylation), so they are never taken as a key.
 _COLLECTION_RE = re.compile(
-    r"\b[A-Za-z0-9_-]+\.gnm\d+(?:\.ann\d+)?\.(?!(?:expr|met\d|ann\d+)\b)[A-Za-z0-9]{4}\b")
+    rf"\b{lis_ids.GENOME}(?:\.{lis_ids.ANN})?\.(?!(?:expr|met\d|{lis_ids.ANN})\b)"
+    r"[A-Za-z0-9]{4}\b")
 _ASSEMBLY_RE = re.compile(r"\bGC[AF]_\d{9}\.\d+\b")
 _DOTTED_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")     # \w: IDs carry names like Nicolás
 # A gene-shaped token that ends like a file (`glyma.Wm82.gnm4.ann1.T8TQ.gene_models_main.

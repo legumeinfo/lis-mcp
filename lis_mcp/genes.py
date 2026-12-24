@@ -37,7 +37,7 @@ import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
-from . import config, records, tools_lis, toolsets
+from . import config, lis_ids, records, tools_lis, toolsets
 from .packets import attempt, projection
 
 from .results import count_phrase
@@ -51,7 +51,6 @@ _BED_CACHE_ENTRIES = 4
 _BED_SUFFIX = ".gene_models_main.bed.gz"
 # Prefer the newer family set when a family id does not say which one it is from.
 _FAMILY_SETS = ("legume.fam3", "legfed_v1_0")
-_GENOME_PREFIX_RE = re.compile(r"^([a-z]{4,6}\.[A-Za-z0-9_-]+\.gnm\d+)\.")
 
 
 @dataclass
@@ -1087,7 +1086,7 @@ def _resolve(selector) -> Selection:
 
     collection = selector.get("collection") or ""
     if form == "region" and not collection:
-        match = _GENOME_PREFIX_RE.match(str(selector["region"]))
+        match = lis_ids.CONTIG_GENOME.match(str(selector["region"]))
         candidates = _annotations_for_genome(match.group(1)) if match else []
         if not candidates:
             sel.error = ("error: pass 'collection' with a region selector — the region's "

@@ -55,6 +55,8 @@ Everything is one package, `lis_mcp/`:
   and their manifest (`--check` reports stale ones, and a test runs it).
 - `packets.py` — a call's `Recording`, the `@projection` functions that fill it, and
   `finish`, which makes a valid structured result of it or a minimal error.
+- `lis_ids.py` — the grammar of genome, annotation and gene IDs, as the patterns every module
+  uses. Never write another: haplotype and point-release IDs broke the copies.
 - `records.py` — the sources and identity fields tools share in structured results.
 - `net.py` — outbound HTTP (`_get`, `_get_bytes`, `_get_doc`) through the SSRF guard
   (`_validate_url`).

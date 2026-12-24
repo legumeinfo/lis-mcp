@@ -272,6 +272,27 @@ def test_region_selector_infers_the_annotation_and_keeps_genome_order(world):
     assert G.resolve({"region": f"{GM12}:1-1450"}).genes == sel.genes   # deterministic
 
 
+@pytest.mark.parametrize("abbrev, stem", [
+    ("chafa", "ISC494698.gnm1_hap2.ann1"), ("medtr", "R108.gnmHiC_1.ann1"),
+    ("medtr", "A17.gnm5.ann1_6"), ("glyd3", "G1403.gnm1.ann1")])
+def test_every_published_form_of_an_id_selects_genes(world, monkeypatch, abbrev, stem):
+    """A haplotype's region once 'named no genome in the catalog', and its own gene IDs
+    asked for a collection: the patterns knew only gnmN.annN."""
+    pre, contig = f"{abbrev}.{stem}", f"{abbrev}.{stem.rsplit('.', 1)[0]}.Chr01"
+    doc = json.loads(open(C.CATALOG_PATH).read())
+    doc["collections"].append(_ann(f"{stem}.WXZF", abbrev, f"{DS}/x/{stem}.WXZF",
+                                   [{"n": f"{pre}.WXZF.gene_models_main.bed.gz"}]))
+    open(C.CATALOG_PATH, "w").write(json.dumps(doc))
+    C.reset()
+    monkeypatch.setattr(L, "_fetch_gz_text", lambda url, limit=None: (
+        BED4.replace(P4, pre).replace(GM12, contig), None))
+    sel = G.resolve({"region": f"{contig}:1-1450"})
+    assert not sel.error and sel.record["id"] == f"{stem}.WXZF"
+    assert [g.id for g in sel.genes] == [g.replace(P4, pre) for g in (A, Bg, Cg)]
+    one = G.resolve({"ids": [sel.genes[0].id]})
+    assert [(g.id, g.name) for g in one.genes] == [(A.replace(P4, pre), "Glyma.12G010000")]
+
+
 def test_a_region_on_a_contig_without_genes_names_the_real_contigs(world):
     """Each assembly names its chromosomes its own way; a miss gives the real names, and
     the one with the same number, rather than a rule the caller already followed."""

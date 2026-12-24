@@ -49,7 +49,7 @@ import re
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-from . import packets, records, toolsets
+from . import lis_ids, packets, records, toolsets
 from .net import _get_bytes, _validate_url
 from .packets import attempt, projection
 from .results import MAX_CHARS, _cap, count_phrase, fail
@@ -70,10 +70,9 @@ BED_MAX_BYTES = int(os.environ.get("LIS_MCP_LIS_BED_MAX_BYTES", str(64_000_000))
 # A fully-qualified LIS gene ID is "<abbrev>.<strain>.<gnmN>.<annN>.<GeneName>[.N]" --
 # it carries the annotation STEM but NOT the collection's 4-character key, so the key
 # is recovered from the catalog rather than by listing a directory.
-_QUALIFIED_GENE_RE = re.compile(
-    r"^(?P<abbrev>[a-z]{4,6})\.(?P<stem>[A-Za-z0-9_-]+\.gnm\d+\.ann\d+)\.(?P<name>.+)$")
+_QUALIFIED_GENE_RE = lis_ids.QUALIFIED_GENE
 # The same stem prefix, for reducing a BED id to its bare gene name.
-_GENE_PREFIX_RE = re.compile(r"^[a-z]{4,6}\.[A-Za-z0-9_-]+\.gnm\d+\.ann\d+\.")
+_GENE_PREFIX_RE = lis_ids.GENE_PREFIX
 
 # Index siblings -> how the existing toolset reads the file they belong to.
 _ACCESS_BY_INDEX = {

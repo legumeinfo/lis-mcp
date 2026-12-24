@@ -9,19 +9,16 @@ leaves them null rather than guessed.
 import re
 import urllib.parse
 
-from . import catalog_source, packets, tools_catalog
+from . import catalog_source, lis_ids, packets, tools_catalog
 from .packets import cite, text
 
 CATALOG = "LIS Data Store catalog"
 DATASTORE = "LIS Data Store"
 MINES = "LIS InterMine"
 
-# A genome can be a haplotype or a build (gnm1_hap2, gnmHiC_1), an annotation a point
-# release (ann1_6), and an abbreviation can hold a digit.
-_QUALIFIED = re.compile(
-    r"^(?P<abbrev>[a-z][a-z0-9]{3,5})\.(?P<stem>[A-Za-z0-9_-]+\.gnm\w+\.ann\d\w*)\.")
-_GENOME_STEM = re.compile(r"^[A-Za-z0-9_-]+\.gnm\w+")
-_ANNOTATION_STEM = re.compile(r"^[A-Za-z0-9_-]+\.gnm\w+\.ann\d\w*")
+_QUALIFIED = lis_ids.QUALIFIED_GENE
+_GENOME_STEM = lis_ids.GENOME_STEM
+_ANNOTATION_STEM = re.compile(rf"^{lis_ids.GENOME}\.{lis_ids.ANN}")
 
 
 # --- sources ------------------------------------------------------------------------------

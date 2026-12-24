@@ -19,6 +19,15 @@ def test_extraction_finds_each_kind_once_and_strips_punctuation():
     assert ids["assemblies"] == ["GCF_000004515.6"]
 
 
+def test_haplotype_and_point_release_ids_are_extracted():
+    ids = V.extract_ids("chafa.ISC494698.gnm1_hap2.ann1.ChfasH2.2G154400 is in "
+                        "ISC494698.gnm1_hap2.ann1.WXZF, on ISC494698.gnm1_hap2.G6BY; "
+                        "medtr.A17.gnm5.ann1_6.MtrunA17Chr1g0146101.")
+    assert ids["genes"] == ["chafa.ISC494698.gnm1_hap2.ann1.ChfasH2.2G154400",
+                            "medtr.A17.gnm5.ann1_6.MtrunA17Chr1g0146101"]
+    assert ids["collections"] == ["ISC494698.gnm1_hap2.ann1.WXZF", "ISC494698.gnm1_hap2.G6BY"]
+
+
 def _stub(monkeypatch):
     statuses = {
         "10.1126/science.1077937": {"status": "ok", "notices": [], "checked": "crossref",

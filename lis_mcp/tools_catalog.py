@@ -56,7 +56,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 
-from . import catalog_source
+from . import catalog_source, lis_ids
 from .packets import projection
 from .results import _cap
 
@@ -243,9 +243,6 @@ def looks_like_gene_name(text):
     return bool(_NAME_LIKE.fullmatch((text or "").strip()))
 
 
-_ABBREV_LEAD = re.compile(r"^([a-z]{4,6})\.(.+)$")
-
-
 def collection_abbrev(ctl, record):
     """A collection's species abbreviation ('glyma'), from the record or its taxon."""
     taxa = (getattr(ctl, "document", None) or {}).get("taxa") or {}
@@ -271,7 +268,7 @@ def match_collections(ctl, identifier, within=""):
         return collection_abbrev(ctl, c)
 
     abbrev, rest = "", identifier
-    lead = _ABBREV_LEAD.match(identifier)
+    lead = lis_ids.ABBREV_LEAD.match(identifier)
     if lead and any(abbrev_of(c) == lead.group(1) for c in pool):
         abbrev, rest = lead.groups()
     pool = [c for c in pool if not abbrev or abbrev_of(c) == abbrev]
